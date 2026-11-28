@@ -545,6 +545,7 @@ class PanelApp:
         if status is None:
             ui.draw_text(self.surface, self.font, 'Main app not connected', ui.TEXT_DIM, (area.left, area.top + 20))
             return
+        # worst first (error, warning, stopped, ok), so whatever does not fit at the bottom is the healthiest
         threads = sorted(status.get('threads') or [],
                          key=lambda row: (_STATE_ORDER.get(row.get('state'), 9), row.get('name', '')))
         summary = status.get('threads_summary') or {}
@@ -558,15 +559,17 @@ class PanelApp:
         column_width = (area.width - gap * 3 * (columns - 1)) // columns
         column, top = 0, area.top + mm(6)
         y = top
-        hidden = 0
-        for row in threads:
+        hidden = []
+        for index, row in enumerate(threads):
             lines = 2 if row.get('state') != 'ok' and (row.get('reason') or row.get('last_error')) else 1
             if y + lines * row_height > area.bottom - row_height:
                 if column + 1 < columns:
                     column, y = column + 1, top
                 else:
-                    hidden += 1
-                    continue
+                    # hide this row and every row after it: a shorter, healthier row further down must never
+                    # take the place of a problem row that did not fit
+                    hidden = threads[index:]
+                    break
             left = area.left + column * (column_width + gap * 3)
             right = left + column_width
             centre = y + row_height // 2
@@ -585,8 +588,10 @@ class PanelApp:
                              (left + mm(4), centre + row_height), max_width=column_width - mm(4))
             y += lines * row_height
         if hidden:
-            ui.draw_text(self.surface, self.small_font, f'+{hidden} more', ui.TEXT_DIM,
-                         (area.left, area.bottom - row_height // 2))
+            not_ok = sum(1 for row in hidden if row.get('state') != 'ok')
+            ui.draw_text(self.surface, self.small_font,
+                         f'+{len(hidden)} more, ' + (f'{not_ok} not ok' if not_ok else 'all ok'),
+                         ui.YELLOW if not_ok else ui.TEXT_DIM, (area.left, area.bottom - row_height // 2))
 
     def draw_system(self, area, gap) -> None:
         mm = self.geometry.mm

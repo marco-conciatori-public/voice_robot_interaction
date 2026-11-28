@@ -212,3 +212,30 @@ def test_status_is_json_shaped():
     # the fixtures above mirror the server messages; keep them serialisable like the real ones
     json.dumps(ROBOT_STATUS)
     json.dumps(SYSTEM_STATUS)
+
+
+def test_threads_page_never_hides_a_problem_behind_a_healthy_thread():
+    app = make_app(0)
+    app.tab = panel_app.TAB_THREADS
+    many_problems = [{'name': 'bad_%02d' % i, 'state': 'error', 'reason': 'thread died: boom',
+                      'seconds_since_beat': 9.0, 'last_error': 'boom'} for i in range(12)]
+    status = dict(ROBOT_STATUS, threads=ROBOT_STATUS['threads'] + many_problems)
+    app.app_link = FakeLink('main_app', status)
+    drawn = []
+    original = panel_app.ui.draw_text
+
+    def spy(surface, font, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(surface, font, text, *args, **kwargs)
+
+    panel_app.ui.draw_text = spy
+    try:
+        app.draw()
+    finally:
+        panel_app.ui.draw_text = original
+    names = [text for text in drawn if text.startswith(('bad_', 'task_'))]
+    # every problem row shown comes before any healthy one, and the summary says problems are hidden
+    first_ok = next((i for i, name in enumerate(names) if name.startswith('task_')), len(names))
+    assert all(name.startswith('bad_') for name in names[:first_ok])
+    assert not any(name.startswith('bad_') for name in names[first_ok:])
+    assert any('not ok' in text for text in drawn)
