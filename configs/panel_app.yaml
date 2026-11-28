@@ -1,0 +1,54 @@
+verbose: 1
+
+# Touch panel (panel/panel_app.py). It talks to the two servers on the RDK X3 over the wired link.
+rdk_x3_host: '192.168.10.11'
+panel_port: 65436      # main app panel endpoint (robot_link.endpoints.PANEL_PORT)
+supervisor_port: 65437 # supervisor (robot_link.endpoints.SUPERVISOR_PORT)
+retry_interval: 1.0    # seconds between reconnection attempts
+connect_timeout: 2.0   # seconds
+
+# Screen: 5" 720x1280 IPS (native portrait). screen_size is the native size, as the display reports it.
+screen_size: [720, 1280]
+# how the screen is mounted, clockwise degrees: 0 = native portrait, 90 / 270 = landscape, 180 = upside down
+rotation: 0
+fullscreen: true
+hide_cursor: true
+# the window is this much smaller than the screen (PC development); 1.0 on the robot
+window_scale: 1.0
+escape_quits: false    # Esc key closes the panel (PC development)
+fps: 10
+
+# 720 px over the 62.1 mm wide display area. Every size below is in mm, so the layout keeps its real size.
+px_per_mm: 11.6
+font_mm: 3.2
+small_font_mm: 2.7
+big_font_mm: 6.0
+row_mm: 4.1            # one row of text on the Status and Threads pages
+
+toast_duration: 3.0    # seconds the result of a command stays visible
+confirm_timeout: 4.0   # seconds for the second tap on restart / reboot / shutdown
+log_lines: 40          # main app journal lines on the System page
+
+# battery percentage shown next to the voltage (same values as the RDK X3 global_constants.py)
+battery_min_voltage: 6.6
+battery_max_voltage: 8.4
+
+jetson_thermal_zone_type: 'CPU-therm'
+
+# "Shut down all": the RDK X3 first (through the supervisor), then the Jetson itself after the delay
+shutdown_jetson_too: true
+jetson_shutdown_delay: 3.0
+# no sudo: the jetson user has no passwordless sudo, but polkit lets the user of the active desktop session power
+# off, and the panel runs inside that session (it needs its X server)
+jetson_shutdown_command: ['systemctl', 'poweroff']
+
+# PC development (applied only on Windows): run the panel in a window, against the robot through an SSH tunnel.
+# Open the tunnel first, in a terminal, and keep it open:
+#   ssh -N -L 65436:192.168.10.11:65436 -L 65437:192.168.10.11:65437 root@192.168.1.10
+windows:
+  rdk_x3_host: '127.0.0.1'
+  fullscreen: false
+  hide_cursor: false
+  window_scale: 0.6
+  escape_quits: true
+  shutdown_jetson_too: false

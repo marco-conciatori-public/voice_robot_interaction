@@ -1,0 +1,148 @@
+"""
+Drawing helpers of the touch panel: sizes in millimetres, screen rotation, colours, text and buttons.
+
+Rotation is done here, not by X/xrandr: everything is drawn on a "logical" surface the way the screen is mounted,
+then rotated onto the real display, and touch positions are mapped back the same way. So the screen can be
+mounted in any orientation by changing one config value, with or without an X server, and touch needs no
+calibration matrix.
+"""
+
+import pygame
+
+ROTATIONS = (0, 90, 180, 270)  # clockwise, degrees
+
+# colours (R, G, B)
+BACKGROUND = (16, 18, 22)
+PANEL = (32, 36, 44)
+PANEL_PRESSED = (60, 66, 80)
+TEXT = (230, 232, 236)
+TEXT_DIM = (140, 146, 158)
+GREEN = (46, 160, 67)
+YELLOW = (210, 160, 30)
+RED = (200, 50, 50)
+GREY = (90, 94, 104)
+BLUE = (40, 110, 200)
+STOP_RED = (210, 30, 30)
+
+STATE_COLOURS = {'ok': GREEN, 'warning': YELLOW, 'error': RED, 'stopped': GREY}
+
+
+class Geometry:
+    """Converts millimetres on the real screen to pixels of the logical surface."""
+
+    def __init__(self, px_per_mm: float):
+        self.px_per_mm = px_per_mm
+
+    def mm(self, millimetres: float) -> int:
+        return int(round(millimetres * self.px_per_mm))
+
+
+# ---------------------------------------------------------------------- rotation
+
+def logical_size(screen_size: tuple, rotation: int) -> tuple:
+    """Size of the logical surface (as mounted) for a display of native size screen_size."""
+    width, height = screen_size
+    return (height, width) if rotation in (90, 270) else (width, height)
+
+
+def present(logical_surface, rotation: int):
+    """The logical surface rotated clockwise by rotation, ready to show on the native display."""
+    if rotation == 0:
+        return logical_surface
+    # pygame rotates counter-clockwise for positive angles
+    return pygame.transform.rotate(logical_surface, -rotation)
+
+
+def to_logical(point: tuple, logical: tuple, rotation: int) -> tuple:
+    """Map a point of the native display back to the logical surface (inverse of present())."""
+    x, y = point
+    width, height = logical
+    if rotation == 0:
+        return x, y
+    if rotation == 90:   # logical (lx, ly) is shown at native (height - 1 - ly, lx)
+        return y, height - 1 - x
+    if rotation == 180:
+        return width - 1 - x, height - 1 - y
+    if rotation == 270:  # logical (lx, ly) is shown at native (ly, width - 1 - lx)
+        return width - 1 - y, x
+    raise ValueError(f'rotation must be one of {ROTATIONS}, got {rotation}')
+
+
+# ---------------------------------------------------------------------- text
+
+def fit_text(font, text: str, max_width: int) -> str:
+    """text, shortened with '...' until it fits max_width pixels."""
+    if font.size(text)[0] <= max_width:
+        return text
+    while text and font.size(text + '...')[0] > max_width:
+        text = text[:-1]
+    return text + '...'
+
+
+def draw_text(surface, font, text: str, colour, position: tuple, align: str = 'left', max_width: int = None):
+    """Draw one line of text. position is the left / centre / right point of the line's vertical middle."""
+    text = str(text)
+    if max_width is not None:
+        text = fit_text(font, text, max_width)
+    image = font.render(text, True, colour)
+    rect = image.get_rect()
+    if align == 'left':
+        rect.midleft = position
+    elif align == 'right':
+        rect.midright = position
+    else:
+        rect.center = position
+    surface.blit(image, rect)
+    return rect
+
+
+# ---------------------------------------------------------------------- buttons
+
+class Button:
+    """A tappable rectangle. The UI is rebuilt every frame, so buttons are cheap, short-lived objects."""
+
+    def __init__(self, key: str, rect, label: str, action=None, colour=PANEL, text_colour=TEXT, enabled=True,
+                 sublabel: str = None):
+        self.key = key
+        self.rect = pygame.Rect(rect)
+        self.label = label
+        self.sublabel = sublabel
+        self.action = action
+        self.colour = colour
+        self.text_colour = text_colour
+        self.enabled = enabled and action is not None
+
+    def hit(self, point: tuple) -> bool:
+        return self.enabled and self.rect.collidepoint(point)
+
+    def draw(self, surface, font, small_font, pressed: bool, radius: int) -> None:
+        colour = self.colour if self.enabled else GREY
+        if pressed and self.enabled:
+            colour = tuple(min(255, channel + 40) for channel in colour)
+        pygame.draw.rect(surface, colour, self.rect, border_radius=radius)
+        text_colour = self.text_colour if self.enabled else TEXT_DIM
+        padding = radius
+        if self.sublabel:
+            draw_text(surface, font, self.label, text_colour,
+                      (self.rect.centerx, self.rect.top + self.rect.height * 0.38), 'centre',
+                      self.rect.width - 2 * padding)
+            draw_text(surface, small_font, self.sublabel, text_colour,
+                      (self.rect.centerx, self.rect.top + self.rect.height * 0.72), 'centre',
+                      self.rect.width - 2 * padding)
+        else:
+            draw_text(surface, font, self.label, text_colour, self.rect.center, 'centre',
+                      self.rect.width - 2 * padding)
+
+
+def grid(area, columns: int, rows: int, gap: int) -> list:
+    """Split area into columns x rows cells separated by gap pixels, row by row."""
+    area = pygame.Rect(area)
+    cell_width = (area.width - gap * (columns - 1)) / columns
+    cell_height = (area.height - gap * (rows - 1)) / rows
+    cells = []
+    for row in range(rows):
+        for column in range(columns):
+            cells.append(pygame.Rect(int(area.left + column * (cell_width + gap)),
+                                     int(area.top + row * (cell_height + gap)),
+                                     int(cell_width), int(cell_height)))
+    return cells

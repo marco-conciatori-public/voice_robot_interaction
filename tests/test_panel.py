@@ -1,0 +1,214 @@
+"""
+Tests of the touch panel (panel/) that run without the robot: the rotation maths, the link states against a fake
+server on localhost, and a headless drawing pass over every page (SDL's dummy video driver, no window).
+"""
+
+import os
+import json
+import time
+import socket
+import threading
+
+import pytest
+
+os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
+pygame = pytest.importorskip('pygame')
+
+from robot_link import panel, protocol  # noqa: E402
+from panel import ui, links  # noqa: E402
+from panel import panel_app  # noqa: E402
+
+
+# ---------------------------------------------------------------------- rotation
+
+@pytest.mark.parametrize('rotation', ui.ROTATIONS)
+def test_to_logical_inverts_present(rotation):
+    pygame.init()
+    logical = ui.logical_size((7, 13), rotation)
+    for point in [(0, 0), (3, 5), (logical[0] - 1, logical[1] - 1), (logical[0] - 1, 0)]:
+        surface = pygame.Surface(logical)
+        surface.fill((0, 0, 0))
+        surface.set_at(point, (255, 255, 255))
+        shown = ui.present(surface, rotation)
+        assert shown.get_size() == (7, 13)
+        native = [(x, y) for x in range(7) for y in range(13) if shown.get_at((x, y))[0] == 255]
+        assert len(native) == 1
+        assert ui.to_logical(native[0], logical, rotation) == point
+
+
+def test_logical_size_swaps_for_landscape():
+    assert ui.logical_size((720, 1280), 0) == (720, 1280)
+    assert ui.logical_size((720, 1280), 90) == (1280, 720)
+
+
+# ---------------------------------------------------------------------- links
+
+class FakeServer:
+    """Accepts one panel, sends a status every interval and answers each command with a result."""
+
+    def __init__(self, status_message, interval=0.05):
+        self.status_message = status_message
+        self.interval = interval
+        self.sending = True
+        self.commands = []
+        self.listener = socket.socket()
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen()
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        connection, _ = self.listener.accept()
+        self.connection = connection
+
+        def receive():
+            while True:
+                try:
+                    message = protocol.recv_command(connection)
+                except OSError:  # the test closed the connection on purpose
+                    return
+                if message is None:
+                    return
+                self.commands.append(message)
+                protocol.send_command(connection, panel.MSG_COMMAND_RESULT,
+                                      {'id': message['args'].get('id'), 'command': message['name'], 'ok': True,
+                                       'error': None, 'data': None})
+        threading.Thread(target=receive, daemon=True).start()
+        seq = 0
+        while True:
+            if self.sending:
+                seq += 1
+                try:
+                    protocol.send_command(connection, self.status_message, {'seq': seq})
+                except OSError:
+                    return
+            time.sleep(self.interval)
+
+
+def wait_for(condition, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_link_states_and_commands():
+    server = FakeServer(panel.MSG_STATUS)
+    link = links.Link('test', '127.0.0.1', server.port, panel.MSG_STATUS, heartbeat_timeout=0.3,
+                      retry_interval=0.1)
+    assert link.state() == links.STATE_DOWN and link.send('stop') is None
+    link.start()
+    assert wait_for(lambda: link.state() == links.STATE_OK)
+    assert link.status()['seq'] >= 1
+
+    command_id = link.send(panel.CMD_STOP)
+    assert wait_for(lambda: server.commands)
+    assert server.commands[0] == {'name': 'stop', 'args': {'id': command_id}}
+    assert wait_for(lambda: link._results.qsize() > 0)
+    assert link.pop_results()[0]['id'] == command_id
+
+    server.sending = False  # connected but silent: the server hangs
+    assert wait_for(lambda: link.state() == links.STATE_STALE)
+    assert link.status() is None  # never a stale value
+
+    server.connection.close()
+    assert wait_for(lambda: link.state() == links.STATE_DOWN)
+
+
+# ---------------------------------------------------------------------- drawing
+
+ROBOT_STATUS = {
+    'seq': 1, 'time': 0, 'uptime': 100,
+    'robot': {'mode': 'user_controlled', 'sub_mode': 'wheels', 'modes': [], 'target': 'person', 'targets': [],
+              'vision_model': 'yolo11s_640_480_edgetpu.tflite', 'vision_models': [], 'speed_coefficient': 0.8,
+              'battery_voltage': 7.5, 'connected_controllers': 1, 'ros2_vr': 'inactive',
+              'lidar_listener': 'processing', 'hotspot': 'inactive', 'headlight_on': True,
+              'internal_light_effect': 0, 'voice_session_active': False, 'voice_session_source': None,
+              'jetson_command_link': True},
+    'threads': [{'name': 'task_%02d' % i, 'state': 'ok', 'reason': '', 'seconds_since_beat': 0.1,
+                 'last_error': None} for i in range(16)]
+    + [{'name': 'task_serial_receive', 'state': 'error', 'reason': 'thread died: Serial receive error: boom',
+        'seconds_since_beat': 30.0, 'last_error': 'boom'}],
+    'threads_summary': {'ok': 16, 'error': 1},
+}
+SYSTEM_STATUS = {
+    'seq': 1, 'time': 0, 'uptime': 4000, 'cpu_percent': 5.0, 'load_average': [0.5, 0.5, 0.5],
+    'ram': {'used_mb': 900, 'total_mb': 3900, 'percent': 23.0}, 'disk': {'used_gb': 15, 'total_gb': 115, 'percent': 13},
+    'temperature_c': 39.3, 'ips': {'eth0': '192.168.10.11', 'wlan0': '192.168.1.10'},
+    'tailscale': {'state': 'NeedsLogin', 'ips': []},
+    'main_app': {'state': 'active', 'sub_state': 'running', 'pid': 1, 'restarts': 0, 'cpu_percent': 10, 'ram_mb': 300},
+    'fan': {'state': 'active'},
+}
+
+
+class FakeLink:
+    def __init__(self, name, status):
+        self.name = name
+        self._status = status
+        self.sent = []
+
+    def state(self):
+        return links.STATE_OK if self._status else links.STATE_DOWN
+
+    def status(self):
+        return self._status
+
+    def pop_results(self):
+        return []
+
+    def send(self, name, args=None):
+        self.sent.append((name, args))
+        return len(self.sent)
+
+
+def make_app(rotation, connected=True):
+    parameters = panel_app.load_config(rotation=rotation, fullscreen=False, window_scale=1.0)
+    app = panel_app.PanelApp.__new__(panel_app.PanelApp)
+    # build it without starting the real network links
+    original = links.Link.start
+    links.Link.start = lambda self: None
+    try:
+        app.__init__(parameters)
+    finally:
+        links.Link.start = original
+    app.app_link = FakeLink('main_app', ROBOT_STATUS if connected else None)
+    app.sup_link = FakeLink('supervisor', SYSTEM_STATUS if connected else None)
+    app.log_lines = ['Nov 28 23:50:11 ubuntu bash[1]: Panel server listening on 192.168.10.11:65436'] * 50
+    return app
+
+
+@pytest.mark.parametrize('rotation', [0, 90])
+@pytest.mark.parametrize('connected', [True, False])
+def test_every_page_draws(rotation, connected):
+    app = make_app(rotation, connected)
+    for tab in panel_app.TABS:
+        app.tab = tab
+        app.draw()
+        keys = [button.key for button in app.buttons]
+        assert 'stop' in keys
+        width, height = app.logical
+        for button in app.buttons:  # every button inside the screen
+            assert button.rect.left >= 0 and button.rect.top >= 0, button.key
+            assert button.rect.right <= width and button.rect.bottom <= height, button.key
+
+
+def test_stop_and_confirmation():
+    app = make_app(0)
+    app.tab = panel_app.TAB_SYSTEM
+    app.draw()
+    buttons = {button.key: button for button in app.buttons}
+    buttons['stop'].action()
+    assert app.app_link.sent == [(panel.CMD_STOP, None)]
+
+    buttons['reboot'].action()  # first tap only arms it
+    assert not [sent for sent in app.sup_link.sent if sent[0] == panel.SUP_CMD_REBOOT]
+    buttons['reboot'].action()
+    assert (panel.SUP_CMD_REBOOT, {'confirm': True}) in app.sup_link.sent
+
+
+def test_status_is_json_shaped():
+    # the fixtures above mirror the server messages; keep them serialisable like the real ones
+    json.dumps(ROBOT_STATUS)
+    json.dumps(SYSTEM_STATUS)
