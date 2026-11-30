@@ -79,6 +79,24 @@ def fit_text(font, text: str, max_width: int) -> str:
     return text + '...'
 
 
+def wrap_text(font, text: str, max_width: int, max_lines: int = 2) -> list:
+    """text split into at most max_lines lines that fit max_width, breaking after a space or '_'
+    ('yolo11s_640_480_edgetpu' -> ['yolo11s_640_480_', 'edgetpu']); the last line is cut if still too long."""
+    text = str(text)
+    lines = []
+    while len(lines) < max_lines - 1 and font.size(text)[0] > max_width:
+        cut = None
+        for index, character in enumerate(text):
+            if character in ' _' and font.size(text[:index + 1].rstrip())[0] <= max_width:
+                cut = index + 1
+        if cut is None:
+            break
+        lines.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    lines.append(fit_text(font, text, max_width))
+    return lines
+
+
 def draw_text(surface, font, text: str, colour, position: tuple, align: str = 'left', max_width: int = None):
     """Draw one line of text. position is the left / centre / right point of the line's vertical middle."""
     text = str(text)
@@ -121,17 +139,22 @@ class Button:
             colour = tuple(min(255, channel + 40) for channel in colour)
         pygame.draw.rect(surface, colour, self.rect, border_radius=radius)
         text_colour = self.text_colour if self.enabled else TEXT_DIM
-        padding = radius
-        if self.sublabel:
-            draw_text(surface, font, self.label, text_colour,
-                      (self.rect.centerx, self.rect.top + self.rect.height * 0.38), 'centre',
-                      self.rect.width - 2 * padding)
-            draw_text(surface, small_font, self.sublabel, text_colour,
-                      (self.rect.centerx, self.rect.top + self.rect.height * 0.72), 'centre',
-                      self.rect.width - 2 * padding)
-        else:
-            draw_text(surface, font, self.label, text_colour, self.rect.center, 'centre',
-                      self.rect.width - 2 * padding)
+        width = self.rect.width - 2 * radius
+        # a label that does not fit goes to the small font before being cut
+        if font.size(self.label)[0] > width:
+            font = small_font
+        if not self.sublabel:
+            draw_text(surface, font, self.label, text_colour, self.rect.center, 'centre', width)
+            return
+        draw_text(surface, font, self.label, text_colour,
+                  (self.rect.centerx, self.rect.top + self.rect.height * 0.38), 'centre', width)
+        # a long sublabel (a mode name) wraps on two lines when the button is tall enough
+        line_height = small_font.get_linesize()
+        lines = wrap_text(small_font, self.sublabel, width, 2 if self.rect.height >= 5 * line_height else 1)
+        first = self.rect.top + self.rect.height * 0.72 - (len(lines) - 1) * line_height / 2
+        for index, line in enumerate(lines):
+            draw_text(surface, small_font, line, text_colour, (self.rect.centerx, first + index * line_height),
+                      'centre')
 
 
 def grid(area, columns: int, rows: int, gap: int) -> list:

@@ -239,3 +239,30 @@ def test_threads_page_never_hides_a_problem_behind_a_healthy_thread():
     assert all(name.startswith('bad_') for name in names[:first_ok])
     assert not any(name.startswith('bad_') for name in names[first_ok:])
     assert any('not ok' in text for text in drawn)
+
+
+@pytest.mark.parametrize('shutdown_jetson_too', [True, False])
+def test_landscape_cuts_no_text(monkeypatch, shutdown_jetson_too):
+    """Landscape is the mounting: with ordinary values no page shortens a text with '...'."""
+    app = make_app(90)
+    app.p['shutdown_jetson_too'] = shutdown_jetson_too
+    app.log_lines = ['Nov 30 10:12:01 ubuntu bash[1]: short line']
+    cut = []
+    original = ui.fit_text
+
+    def spy(font, text, max_width):
+        result = original(font, text, max_width)
+        if result != text:
+            cut.append(text)
+        return result
+
+    monkeypatch.setattr(ui, 'fit_text', spy)
+    for robot in (ROBOT_STATUS['robot'], dict(ROBOT_STATUS['robot'], mode='autonomous_vision', sub_mode='arm_ik')):
+        app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=robot))
+        for tab in panel_app.TABS:
+            app.tab = tab
+            app.draw()
+    # an exception message can be any length: only its start is shown
+    reasons = {row['reason'] for row in ROBOT_STATUS['threads']}
+    cut = [text for text in cut if text not in reasons]
+    assert not cut, cut

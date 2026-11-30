@@ -292,24 +292,29 @@ class PanelApp:
 
     # ------------------------------------------------------------------ layout
 
+    @property
+    def landscape(self) -> bool:
+        return self.logical[0] > self.logical[1]
+
     def layout(self) -> dict:
         mm = self.geometry.mm
         width, height = self.logical
         margin, gap = mm(1.5), mm(1.2)
-        landscape = width > height
-        stop_size = mm(14)
+        if self.landscape:
+            # three columns: links, battery and tabs on the left, STOP on the right, the page in between
+            side = mm(14)
+            nav = pygame.Rect(margin, margin, side, height - 2 * margin)
+            stop = pygame.Rect(width - margin - side, margin, side, height - 2 * margin)
+            left = nav.right + gap
+            toast = pygame.Rect(left, height - margin - mm(5), stop.left - gap - left, mm(5))
+            content = pygame.Rect(left, margin, toast.width, toast.top - gap - margin)
+            return {'nav': nav, 'content': content, 'toast': toast, 'stop': stop, 'gap': gap}
+        # portrait: links and battery, tabs, the page, STOP across the bottom
         top = pygame.Rect(margin, margin, width - 2 * margin, mm(8))
-        if landscape:
-            # STOP as a column on the right, everything else on the left
-            stop = pygame.Rect(width - margin - mm(24), top.bottom + gap, mm(24), height - top.bottom - gap - margin)
-            left_width = stop.left - gap - margin
-        else:
-            stop = pygame.Rect(margin, height - margin - stop_size, width - 2 * margin, stop_size)
-            left_width = width - 2 * margin
-        tabs = pygame.Rect(margin, top.bottom + gap, left_width, mm(9))
-        bottom = stop.top - gap if not landscape else height - margin
-        toast = pygame.Rect(margin, bottom - mm(5), left_width, mm(5))
-        content = pygame.Rect(margin, tabs.bottom + gap, left_width, toast.top - gap - tabs.bottom - gap)
+        stop = pygame.Rect(margin, height - margin - mm(14), width - 2 * margin, mm(14))
+        tabs = pygame.Rect(margin, top.bottom + gap, top.width, mm(9))
+        toast = pygame.Rect(margin, stop.top - gap - mm(5), top.width, mm(5))
+        content = pygame.Rect(margin, tabs.bottom + gap, top.width, toast.top - gap - tabs.bottom - gap)
         return {'top': top, 'tabs': tabs, 'content': content, 'toast': toast, 'stop': stop, 'gap': gap}
 
     # ------------------------------------------------------------------ drawing
@@ -319,14 +324,17 @@ class PanelApp:
         self.surface.fill(ui.BACKGROUND)
         self.buttons = []
         areas = self.layout()
-        self.draw_top_bar(areas['top'])
-        self.draw_tabs(areas['tabs'], areas['gap'])
+        if self.landscape:
+            self.draw_nav(areas['nav'], areas['gap'])
+        else:
+            self.draw_top_bar(areas['top'])
+            self.draw_tabs(areas['tabs'], areas['gap'])
         page = {TAB_STATUS: self.draw_status, TAB_CONTROLS: self.draw_controls,
                 TAB_THREADS: self.draw_threads, TAB_SYSTEM: self.draw_system}[self.tab]
         page(areas['content'], areas['gap'])
         self.draw_toast(areas['toast'])
         connected = self.app_link.state() != links.STATE_DOWN
-        self.buttons.append(ui.Button('stop', areas['stop'], 'STOP' if connected else 'STOP (no main app)',
+        self.buttons.append(ui.Button('stop', areas['stop'], 'STOP', sublabel=None if connected else 'no main app',
                                       action=lambda: self.send(self.app_link, panel.CMD_STOP),
                                       colour=ui.STOP_RED, enabled=connected))
         radius = mm(1.2)
@@ -339,35 +347,58 @@ class PanelApp:
         self.window.blit(image, (0, 0))
         pygame.display.flip()
 
-    def draw_pill(self, x: int, centre_y: int, text: str, state: str) -> int:
+    def draw_pill(self, x: int, centre_y: int, text: str, state: str, width: int = None) -> int:
         mm = self.geometry.mm
         colour = {links.STATE_OK: ui.GREEN, links.STATE_STALE: ui.YELLOW}.get(state, ui.RED)
-        width = self.small_font.size(text)[0] + mm(3)
+        width = width or self.small_font.size(text)[0] + mm(3)
         rect = pygame.Rect(x, centre_y - mm(2.5), width, mm(5))
         pygame.draw.rect(self.surface, colour, rect, border_radius=mm(2.5))
         ui.draw_text(self.surface, self.small_font, text, ui.TEXT, rect.center, 'centre')
         return rect.right + mm(1.5)
 
-    def draw_top_bar(self, area) -> None:
+    def link_alert(self):
+        """(text, colour) explaining red link pills, or None."""
         app_state, sup_state = self.app_link.state(), self.sup_link.state()
-        x = self.draw_pill(area.left, area.centery, 'APP', app_state)
-        x = self.draw_pill(x, area.centery, 'RDK X3', sup_state)
         if app_state == links.STATE_DOWN and sup_state == links.STATE_DOWN:
-            ui.draw_text(self.surface, self.small_font, 'RDK X3 unreachable', ui.RED, (x, area.centery))
-        elif app_state != links.STATE_OK and sup_state == links.STATE_OK:
-            ui.draw_text(self.surface, self.small_font, 'main app down', ui.YELLOW, (x, area.centery))
+            return 'RDK X3 unreachable', ui.RED
+        if app_state != links.STATE_OK and sup_state == links.STATE_OK:
+            return 'main app down', ui.YELLOW
+        return None
+
+    def battery(self):
+        """(text, colour) of the battery voltage and percentage."""
         voltage = get(self.app_link.status(), 'robot', 'battery_voltage')
-        if voltage:
-            low, high = self.p['battery_min_voltage'], self.p['battery_max_voltage']
-            percent = max(0, min(100, round((voltage - low) / (high - low) * 100)))
-            colour = ui.RED if percent < 20 else ui.YELLOW if percent < 40 else ui.TEXT
-            text = f'{voltage:.1f} V  {percent}%'
-        else:
-            colour, text = ui.TEXT_DIM, f'{UNKNOWN} V'
+        if not voltage:
+            return f'{UNKNOWN} V', ui.TEXT_DIM
+        low, high = self.p['battery_min_voltage'], self.p['battery_max_voltage']
+        percent = max(0, min(100, round((voltage - low) / (high - low) * 100)))
+        colour = ui.RED if percent < 20 else ui.YELLOW if percent < 40 else ui.TEXT
+        return f'{voltage:.1f} V  {percent}%', colour
+
+    def draw_top_bar(self, area) -> None:
+        x = self.draw_pill(area.left, area.centery, 'APP', self.app_link.state())
+        x = self.draw_pill(x, area.centery, 'RDK X3', self.sup_link.state())
+        alert = self.link_alert()
+        if alert:
+            ui.draw_text(self.surface, self.small_font, alert[0], alert[1], (x, area.centery))
+        text, colour = self.battery()
         ui.draw_text(self.surface, self.font, text, colour, (area.right, area.centery), 'right')
 
-    def draw_tabs(self, area, gap) -> None:
-        for tab, rect in zip(TABS, ui.grid(area, len(TABS), 1, gap)):
+    def draw_nav(self, area, gap) -> None:
+        """Landscape left column: the two link pills, the battery, then the tabs one under the other."""
+        mm = self.geometry.mm
+        y = area.top
+        for text, link in (('APP', self.app_link), ('RDK X3', self.sup_link)):
+            self.draw_pill(area.left, y + mm(2.5), text, link.state(), width=area.width)
+            y += mm(5) + gap
+        text, colour = self.battery()
+        ui.draw_text(self.surface, self.font, text, colour, (area.centerx, y + mm(2.5)), 'centre', area.width)
+        y += mm(5) + gap
+        self.draw_tabs(pygame.Rect(area.left, y, area.width, area.bottom - y), gap, vertical=True)
+
+    def draw_tabs(self, area, gap, vertical: bool = False) -> None:
+        cells = ui.grid(area, 1, len(TABS), gap) if vertical else ui.grid(area, len(TABS), 1, gap)
+        for tab, rect in zip(TABS, cells):
             colour = ui.BLUE if tab == self.tab else ui.PANEL
             self.buttons.append(ui.Button('tab_' + tab, rect, tab, action=lambda t=tab: self.select_tab(t),
                                           colour=colour))
@@ -382,45 +413,56 @@ class PanelApp:
         self.send(self.sup_link, panel.SUP_CMD_GET_LOG, {'lines': self.p['log_lines']})
 
     def draw_toast(self, area) -> None:
-        if self.toast is None:
-            return
-        text, colour, until = self.toast
-        if time.monotonic() > until:
+        if self.toast is not None and time.monotonic() > self.toast[2]:
             self.toast = None
+        if self.toast is not None:
+            text, colour, _ = self.toast
+        elif self.landscape and self.link_alert():
+            # landscape has no top bar: the link alert lives here when no command result is shown
+            text, colour = self.link_alert()
+        else:
             return
         ui.draw_text(self.surface, self.font, text, colour, (area.left, area.centery), max_width=area.width)
 
-    def flow_rows(self, area, rows: list, row_height: int, column_gap: int) -> int:
-        """Draw rows top to bottom, wrapping into further columns when the area is too short (landscape).
-        A row is ('header', text) or (label, value[, colour]). Returns how many rows did not fit."""
+    def draw_value(self, text, colour, position: tuple, max_width: int, align: str = 'left') -> None:
+        """A value in the normal font, or in the small one when it does not fit, cut only as a last resort."""
+        font = self.font if self.font.size(str(text))[0] <= max_width else self.small_font
+        ui.draw_text(self.surface, font, text, colour, position, align, max_width)
+
+    def draw_row_columns(self, area, columns: list, row_height: int, column_gap: int) -> None:
+        """Draw label / value rows in the given columns. A row is ('header', text), ('spacer',) or
+        (label, value[, colour]). Each column gets the width its labels and values need; when they do not all
+        fit, the values shrink (small font, then cut). Rows below the area are not drawn."""
+        mm = self.geometry.mm
+        label_widths, natural = [], []
+        for rows in columns:
+            pairs = [row for row in rows if len(row) > 1 and row[0] != 'header']
+            headers = [self.font.size(row[1])[0] for row in rows if row[0] == 'header']
+            label_width = max([self.small_font.size(row[0])[0] for row in pairs] or [0]) + mm(1.5)
+            value_width = max([self.font.size(str(row[1]))[0] for row in pairs] or [0])
+            label_widths.append(label_width)
+            natural.append(max([label_width + value_width] + headers))
+        available = area.width - column_gap * (len(columns) - 1)
+        total = sum(natural)
+        if total <= available:
+            widths = [width + (available - total) // len(columns) for width in natural]
+        else:
+            widths = [width * available // total for width in natural]
         per_column = max(1, area.height // row_height)
-        # a section header never ends a column: push it to the top of the next one
-        placed = []
-        for row in rows:
-            if row[0] == 'header' and len(placed) % per_column == per_column - 1:
-                placed.append(('spacer',))
-            placed.append(row)
-        rows = placed
-        columns = max(1, min(-(-len(rows) // per_column), max(1, area.width // self.geometry.mm(38))))
-        column_width = (area.width - column_gap * (columns - 1)) // columns
-        label_width = int(column_width * 0.42)
-        shown = 0
-        for index, row in enumerate(rows[:per_column * columns]):
-            column, line = divmod(index, per_column)
-            x = area.left + column * (column_width + column_gap)
-            y = area.top + line * row_height + row_height // 2
-            if row[0] == 'spacer':
-                pass
-            elif row[0] == 'header':
-                ui.draw_text(self.surface, self.font, row[1], ui.BLUE, (x, y), max_width=column_width)
-            else:
-                label, value = row[0], row[1]
+        x = area.left
+        for rows, width, label_width in zip(columns, widths, label_widths):
+            for line, row in enumerate(rows[:per_column]):
+                y = area.top + line * row_height + row_height // 2
+                if row[0] == 'spacer':
+                    continue
+                if row[0] == 'header':
+                    ui.draw_text(self.surface, self.font, row[1], ui.BLUE, (x, y), max_width=width)
+                    continue
                 colour = row[2] if len(row) > 2 else ui.TEXT
-                ui.draw_text(self.surface, self.small_font, label, ui.TEXT_DIM, (x, y), max_width=label_width)
-                ui.draw_text(self.surface, self.font, value, colour, (x + label_width, y),
-                             max_width=column_width - label_width)
-            shown += 1
-        return len(rows) - shown
+                ui.draw_text(self.surface, self.small_font, row[0], ui.TEXT_DIM, (x, y),
+                             max_width=label_width - mm(1))
+                self.draw_value(row[1], colour, (x + label_width, y), width - label_width)
+            x += width + column_gap
 
     # ------------------------------------------------------------------ pages
 
@@ -444,42 +486,65 @@ class PanelApp:
         headlight = on_off(get(robot, 'headlight_on')) if robot else UNKNOWN
         voice_text = UNKNOWN if voice is None else (
             'talking ({})'.format(get(robot, 'voice_session_source')) if voice else 'idle')
-        # related values share a row, so the whole page fits the portrait screen without scrolling
-        rows = [
-            ('header', 'Robot'),
-            ('Mode', f'{value("mode")}' + (f' / {sub_mode}' if sub_mode else '')),
-            ('Target / speed', f'{value("target")} / {value("speed_coefficient")}'),
-            ('Vision model', model_name(get(robot, 'vision_model'))),
-            ('ROS2 / lidar / hotspot', ' / '.join(on_off(get(robot, key))
-                                                  for key in ('ros2_vr', 'lidar_listener', 'hotspot'))),
-            ('Headlight / voice', f'{headlight} / {voice_text}'),
-            ('Controllers / Jetson', f'{value("connected_controllers")} / '
-                                     f'{on_off(get(robot, "jetson_command_link"))}'),
+        jetson_link = on_off(get(robot, 'jetson_command_link'))
+
+        rdk_x3 = [
             ('header', 'RDK X3'),
             ('CPU / RAM / temp', f'{percent(get(system, "cpu_percent"))} / {percent(get(system, "ram", "percent"))}'
                                  f' / {celsius(get(system, "temperature_c"))}'),
             ('Disk / uptime', f'{percent(get(system, "disk", "percent"))} / {duration(get(system, "uptime"))}'),
         ]
         for interface, address in sorted((get(system, 'ips') or {}).items()):
-            rows.append((interface, address))
+            rdk_x3.append((interface, address))
         tailscale = get(system, 'tailscale')
-        rows.append(('Tailscale', UNKNOWN if not tailscale else
-                     ', '.join([str(tailscale.get('state'))] + list(tailscale.get('ips') or []))))
+        rdk_x3.append(('Tailscale', UNKNOWN if not tailscale else
+                       ', '.join([str(tailscale.get('state'))] + list(tailscale.get('ips') or []))))
         main_app = get(system, 'main_app')
         if main_app:
             restarts = main_app.get('restarts')
             text = f'{main_app.get("state")}' + ('' if restarts is None else f', {restarts} restarts')
             colour = ui.GREEN if main_app.get('state') == 'active' else ui.RED
-            rows.append(('Main app', text, colour))
+            rdk_x3.append(('Main app', text, colour))
         else:
-            rows.append(('Main app', UNKNOWN))
+            rdk_x3.append(('Main app', UNKNOWN))
         jetson = self.jetson.read()
-        rows += [
+        jetson_rows = [
             ('header', 'Jetson'),
             ('CPU / RAM / temp', f'{percent(jetson.get("cpu_percent"))} / {percent(jetson.get("ram_percent"))}'
                                  f' / {celsius(jetson.get("temperature_c"))}'),
         ]
-        self.flow_rows(area, rows, self.geometry.mm(self.p['row_mm']), gap * 3)
+
+        if self.landscape:
+            # two columns: the robot on the left, one value per row; the two computers on the right
+            robot_rows = [
+                ('header', 'Robot'),
+                ('Mode', value('mode')),
+                ('Sub-mode', value('sub_mode')),
+                ('Target', value('target')),
+                ('Speed', value('speed_coefficient')),
+                ('Model', model_name(get(robot, 'vision_model'))),
+                ('ROS2 / VR', on_off(get(robot, 'ros2_vr'))),
+                ('Lidar', on_off(get(robot, 'lidar_listener'))),
+                ('Hotspot', on_off(get(robot, 'hotspot'))),
+                ('Headlight', headlight),
+                ('Voice', voice_text),
+                ('Controllers', value('connected_controllers')),
+            ]
+            columns = [robot_rows, rdk_x3 + [('spacer',)] + jetson_rows + [('Link', jetson_link)]]
+        else:
+            # related values share a row, so the whole page fits the portrait screen without scrolling
+            robot_rows = [
+                ('header', 'Robot'),
+                ('Mode', f'{value("mode")}' + (f' / {sub_mode}' if sub_mode else '')),
+                ('Target / speed', f'{value("target")} / {value("speed_coefficient")}'),
+                ('Vision model', model_name(get(robot, 'vision_model'))),
+                ('ROS2 / lidar / hotspot', ' / '.join(on_off(get(robot, key))
+                                                      for key in ('ros2_vr', 'lidar_listener', 'hotspot'))),
+                ('Headlight / voice', f'{headlight} / {voice_text}'),
+                ('Controllers / Jetson', f'{value("connected_controllers")} / {jetson_link}'),
+            ]
+            columns = [robot_rows + rdk_x3 + jetson_rows]
+        self.draw_row_columns(area, columns, self.geometry.mm(self.p['row_mm']), gap * 3)
 
     def draw_controls(self, area, gap) -> None:
         robot = get(self.app_link.status(), 'robot')
@@ -518,27 +583,48 @@ class PanelApp:
             [('light_effect', 'Light effect', text('internal_light_effect'), panel.CMD_NEXT_LIGHT_EFFECT, ui.PANEL),
              ('lights_off', 'Lights off', None, panel.CMD_LIGHTS_OFF, ui.PANEL)],
         ]
-        # in landscape the rows are split into two blocks side by side
-        min_row = self.geometry.mm(9)
-        blocks = 2 if area.height < len(rows) * (min_row + gap) and area.width > area.height else 1
-        per_block = -(-len(rows) // blocks)
-        block_width = (area.width - gap * 3 * (blocks - 1)) // blocks
-        for block in range(blocks):
-            block_rows = rows[block * per_block:(block + 1) * per_block]
-            block_area = pygame.Rect(area.left + block * (block_width + gap * 3), area.top, block_width,
-                                     min(area.height, len(block_rows) * self.geometry.mm(14)))
-            cells = ui.grid(block_area, 3, len(block_rows), gap)
-            for row_index, row in enumerate(block_rows):
-                for column, (key, label, sublabel, name, colour) in enumerate(row):
-                    rect = cells[row_index * 3 + column]
-                    if name is None:  # a value cell between its two buttons
-                        ui.draw_text(self.surface, self.small_font, label, ui.TEXT_DIM,
-                                     (rect.centerx, rect.top + rect.height * 0.3), 'centre', rect.width)
-                        ui.draw_text(self.surface, self.font, sublabel, ui.TEXT,
-                                     (rect.centerx, rect.top + rect.height * 0.65), 'centre', rect.width)
-                        continue
-                    self.buttons.append(ui.Button(key, rect, label, action=command(name), colour=colour,
-                                                  sublabel=sublabel))
+        mm = self.geometry.mm
+
+        def place(cell, rect):
+            key, label, sublabel, name, colour = cell
+            if name is not None:
+                self.buttons.append(ui.Button(key, rect, label, action=command(name), colour=colour,
+                                              sublabel=sublabel))
+                return
+            # a value cell between its two buttons; a long value goes small, then on two lines
+            ui.draw_text(self.surface, self.small_font, label, ui.TEXT_DIM,
+                         (rect.centerx, rect.top + rect.height * 0.3), 'centre', rect.width)
+            if self.small_font.size(sublabel)[0] <= rect.width:
+                self.draw_value(sublabel, ui.TEXT, (rect.centerx, rect.top + rect.height * 0.65), rect.width,
+                                'centre')
+                return
+            line_height = self.small_font.get_linesize()
+            for index, line in enumerate(ui.wrap_text(self.small_font, sublabel, rect.width)):
+                ui.draw_text(self.surface, self.small_font, line, ui.TEXT,
+                             (rect.centerx, rect.top + rect.height * 0.55 + index * line_height), 'centre')
+
+        if not self.landscape:
+            cells = ui.grid(pygame.Rect(area.left, area.top, area.width, min(area.height, len(rows) * mm(14))),
+                            3, len(rows), gap)
+            for row_index, row in enumerate(rows):
+                for column, cell in enumerate(row):
+                    place(cell, cells[row_index * 3 + column])
+            return
+        # landscape: the three < value > rows on the left, the toggles in two columns on the right
+        steppers = rows[1:4]
+        toggles = rows[0] + rows[4] + rows[5]
+        right = pygame.Rect(area.right - mm(32), area.top, mm(32), area.height)
+        left = pygame.Rect(area.left, area.top, right.left - gap * 3 - area.left, area.height)
+        arrow = mm(9)
+        for row, row_rect in zip(steppers, ui.grid(left, 1, len(steppers), gap)):
+            rects = [pygame.Rect(row_rect.left, row_rect.top, arrow, row_rect.height),
+                     pygame.Rect(row_rect.left + arrow + gap, row_rect.top, row_rect.width - 2 * (arrow + gap),
+                                 row_rect.height),
+                     pygame.Rect(row_rect.right - arrow, row_rect.top, arrow, row_rect.height)]
+            for cell, rect in zip(row, rects):
+                place(cell, rect)
+        for cell, rect in zip(toggles, ui.grid(right, 2, -(-len(toggles) // 2), gap)):
+            place(cell, rect)
 
     def draw_threads(self, area, gap) -> None:
         status = self.app_link.status()
@@ -575,12 +661,13 @@ class PanelApp:
             centre = y + row_height // 2
             colour = ui.STATE_COLOURS.get(row.get('state'), ui.GREY)
             pygame.draw.circle(self.surface, colour, (left + mm(1.5), centre), mm(1.2))
-            ui.draw_text(self.surface, self.font, row.get('name', '?'), ui.TEXT, (left + mm(4), centre),
-                         max_width=column_width - mm(16))
             # time since the last beat, only where it means something: a healthy thread that waits for events
             # (a button, a connection) is legitimately silent for hours
             since = row.get('seconds_since_beat')
-            if row.get('state') != 'ok' and since is not None:
+            show_since = row.get('state') != 'ok' and since is not None
+            ui.draw_text(self.surface, self.font, row.get('name', '?'), ui.TEXT, (left + mm(4), centre),
+                         max_width=column_width - mm(4) - (mm(8) if show_since else 0))
+            if show_since:
                 ui.draw_text(self.surface, self.small_font, f'{since:.0f}s', ui.TEXT_DIM, (right, centre), 'right')
             if lines == 2:
                 detail = row.get('reason') or row.get('last_error')
@@ -597,21 +684,22 @@ class PanelApp:
         mm = self.geometry.mm
         sup_ok = self.sup_link.state() != links.STATE_DOWN
 
-        def danger(key, label, name, args=None):
+        def danger(key, label, name, args=None, sublabel=None):
             def action():
                 if self.confirmed(key):
                     self.send(self.sup_link, name, args)
             return ui.Button(key, (0, 0, 0, 0), self.arm_label(key, label), action=action if sup_ok else None,
-                             colour=ui.RED if self.confirm_key == key else ui.PANEL)
+                             colour=ui.RED if self.confirm_key == key else ui.PANEL, sublabel=sublabel)
 
         buttons = [
             danger('restart_app', 'Restart app', panel.SUP_CMD_RESTART_MAIN_APP),
-            danger('reboot', 'Reboot RDK X3', panel.SUP_CMD_REBOOT, {'confirm': True}),
-            danger('shutdown', 'Shut down all' if self.p['shutdown_jetson_too'] else 'Shut down RDK X3',
-                   panel.SUP_CMD_SHUTDOWN, {'confirm': True}),
+            danger('reboot', 'Reboot', panel.SUP_CMD_REBOOT, {'confirm': True}, 'RDK X3'),
+            danger('shutdown', 'Shut down', panel.SUP_CMD_SHUTDOWN, {'confirm': True},
+                   'all' if self.p['shutdown_jetson_too'] else 'RDK X3'),
             ui.Button('refresh_log', (0, 0, 0, 0), 'Refresh log', action=self.request_log if sup_ok else None),
         ]
-        columns = 2 if area.width < mm(90) else 4
+        # one row of four in landscape, so the log gets the height
+        columns = 4 if self.landscape else 2
         rows = -(-len(buttons) // columns)
         button_area = pygame.Rect(area.left, area.top, area.width, rows * mm(11) + (rows - 1) * gap)
         for button, rect in zip(buttons, ui.grid(button_area, columns, rows, gap)):
