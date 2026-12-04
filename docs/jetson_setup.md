@@ -16,8 +16,11 @@ the cloud, the camera goes through OpenCV), so a standalone Python is fine.
 
 1. Write the image to the drive (Win32DiskImager on Windows, or `dd bs=4M conv=fsync` on Linux), as in the
    setup page of the website repo.
-2. Expand the APP partition (the last one on the disk) to the full size with GParted. If GParted offers to
-   fix the backup GPT header, which is in the wrong place on a bigger disk, accept.
+2. Optional: expand the APP partition (the last one on the disk) to the full size with GParted. If GParted
+   offers to fix the backup GPT header, which is in the wrong place on a bigger disk, accept. Windows cannot
+   do this (it cannot read the Linux partitions and offers to format the drive: say no). The image's
+   partition is about 58 GB with about 23 GB used, so this can also wait and be done later on the Jetson
+   itself (the root filesystem can grow while mounted).
 
 ## 2. First boot
 
@@ -57,11 +60,12 @@ RDK X3.
 
 ```bash
 mkdir -p ~/GIT && cd ~/GIT
-git clone --recursive https://github.com/marco-conciatori-public/voice_robot_interaction.git
+git clone --recursive -b claude https://github.com/marco-conciatori-public/voice_robot_interaction.git
 cd voice_robot_interaction
 chmod +x scripts/*.sh
 ```
-`--recursive` also fetches the `robot_link` submodule, without it nothing runs.
+`--recursive` also fetches the `robot_link` submodule, without it nothing runs. `-b claude` is the branch in
+use; without it git takes the default branch (`master`), which is behind.
 
 The Gemini API key is not in git. Copy it from the PC (PowerShell, in the repo folder):
 ```powershell
