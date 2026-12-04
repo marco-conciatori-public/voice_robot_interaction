@@ -113,6 +113,9 @@ def test_link_states_and_commands():
     assert wait_for(lambda: link.state() == links.STATE_STALE)
     assert link.status() is None  # never a stale value
 
+    # shutdown first: on Linux a plain close() does not end the connection while the fake server's receive
+    # thread is still blocked reading from it, so the link would never see it go
+    server.connection.shutdown(socket.SHUT_RDWR)
     server.connection.close()
     assert wait_for(lambda: link.state() == links.STATE_DOWN)
 
