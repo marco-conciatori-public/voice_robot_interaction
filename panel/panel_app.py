@@ -12,6 +12,7 @@ Settings: configs/panel_app.yaml (no command-line arguments). On Windows the val
 override the others, for development on the PC through an SSH tunnel to the robot (see the config).
 """
 
+import os
 import sys
 import time
 import subprocess
@@ -115,8 +116,36 @@ def get(dictionary, *keys):
     return dictionary
 
 
+def root_disk_errors():
+    """(error count, last error time) of the ext4 filesystem the system runs from, or (None, None) when unknown
+    (not Linux, not ext4). The kernel keeps the count in the filesystem itself until e2fsck repairs it, so a
+    count above zero means the drive has returned bad data or failed a write at some point."""
+    try:
+        root = os.stat('/').st_dev
+        # e.g. /sys/dev/block/8:1 -> .../block/sda/sda1, and the kernel's ext4 folder is named after it
+        device = Path(f'/sys/dev/block/{os.major(root)}:{os.minor(root)}').resolve().name
+        folder = Path('/sys/fs/ext4') / device
+        count = int((folder / 'errors_count').read_text().strip())
+        last = int((folder / 'last_error_time').read_text().strip()) if count else None
+        return count, last
+    except (OSError, ValueError, AttributeError):
+        return None, None
+
+
+def disk_errors_row(stats: dict) -> tuple:
+    """Status page row: green 0, red count and date of the last error."""
+    count = stats.get('disk_errors')
+    if count is None:
+        return 'Disk errors', UNKNOWN
+    if count == 0:
+        return 'Disk errors', '0', ui.GREEN
+    last = stats.get('last_disk_error')
+    when = time.strftime(', last %d/%m/%y', time.localtime(last)) if last else ''
+    return 'Disk errors', f'{count}{when}', ui.RED
+
+
 class JetsonStats:
-    """CPU, RAM and temperature of the Jetson itself, read at most every interval seconds."""
+    """CPU, RAM, temperature and drive errors of the Jetson itself, read at most every interval seconds."""
 
     def __init__(self, thermal_zone_type: str, interval: float = 2.0):
         self.interval = interval
@@ -139,6 +168,7 @@ class JetsonStats:
             return self._values
         self._read_at = now
         values = {'cpu_percent': None, 'ram_percent': None, 'temperature_c': None}
+        values['disk_errors'], values['last_disk_error'] = root_disk_errors()
         if psutil is not None:
             values['cpu_percent'] = psutil.cpu_percent(interval=None)
             values['ram_percent'] = psutil.virtual_memory().percent
@@ -512,7 +542,12 @@ class PanelApp:
             ('header', 'Jetson'),
             ('CPU / RAM / temp', f'{percent(jetson.get("cpu_percent"))} / {percent(jetson.get("ram_percent"))}'
                                  f' / {celsius(jetson.get("temperature_c"))}'),
+            disk_errors_row(jetson),
         ]
+        if not self.landscape:
+            # the portrait page is full: the computer's name goes in the labels instead of a header row
+            labels = ('Jetson CPU / RAM / temp', 'Jetson disk errors')
+            jetson_rows = [(label,) + row[1:] for label, row in zip(labels, jetson_rows[1:])]
 
         if self.landscape:
             # two columns: the robot on the left, one value per row; the two computers on the right

@@ -266,3 +266,34 @@ def test_landscape_cuts_no_text(monkeypatch, shutdown_jetson_too):
     reasons = {row['reason'] for row in ROBOT_STATUS['threads']}
     cut = [text for text in cut if text not in reasons]
     assert not cut, cut
+
+
+@pytest.mark.parametrize('rotation', [0, 90])
+def test_status_shows_disk_errors_in_full(monkeypatch, rotation):
+    """The Jetson's drive error count is on the Status page in both layouts, and not shortened."""
+    monkeypatch.setattr(panel_app, 'root_disk_errors', lambda: (396, 1796163258))
+    app = make_app(rotation)
+    app.jetson._read_at = None
+    drawn, cut = [], []
+    original = ui.fit_text
+
+    def spy(font, text, max_width):
+        result = original(font, text, max_width)
+        drawn.append(result)
+        if result != text:
+            cut.append(text)
+        return result
+
+    monkeypatch.setattr(ui, 'fit_text', spy)
+    app.tab = panel_app.TAB_STATUS
+    app.draw()
+    assert any(text.lower().endswith('disk errors') for text in drawn), drawn
+    assert any(text.startswith('396, last ') for text in drawn), drawn
+    assert not [text for text in cut if 'Disk' in text or '396' in text], cut
+
+
+def test_disk_errors_row():
+    assert panel_app.disk_errors_row({'disk_errors': None})[1] == panel_app.UNKNOWN
+    assert panel_app.disk_errors_row({'disk_errors': 0}) == ('Disk errors', '0', ui.GREEN)
+    label, text, colour = panel_app.disk_errors_row({'disk_errors': 2, 'last_disk_error': 1796163258})
+    assert text.startswith('2, last ') and colour == ui.RED
