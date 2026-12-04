@@ -136,6 +136,7 @@ ROBOT_STATUS = {
 SYSTEM_STATUS = {
     'seq': 1, 'time': 0, 'uptime': 4000, 'cpu_percent': 5.0, 'load_average': [0.5, 0.5, 0.5],
     'ram': {'used_mb': 900, 'total_mb': 3900, 'percent': 23.0}, 'disk': {'used_gb': 15, 'total_gb': 115, 'percent': 13},
+    'disk_errors': {'count': 0, 'last_error_time': None},
     'temperature_c': 39.3, 'ips': {'eth0': '192.168.10.11', 'wlan0': '192.168.1.10'},
     'tailscale': {'state': 'NeedsLogin', 'ips': []},
     'main_app': {'state': 'active', 'sub_state': 'running', 'pid': 1, 'restarts': 0, 'cpu_percent': 10, 'ram_mb': 300},
@@ -269,31 +270,51 @@ def test_landscape_cuts_no_text(monkeypatch, shutdown_jetson_too):
 
 
 @pytest.mark.parametrize('rotation', [0, 90])
-def test_status_shows_disk_errors_in_full(monkeypatch, rotation):
-    """The Jetson's drive error count is on the Status page in both layouts, and not shortened."""
-    monkeypatch.setattr(panel_app, 'root_disk_errors', lambda: (396, 1796163258))
+@pytest.mark.parametrize('rdk_x3_count, jetson_count, portrait, landscape', [
+    (0, 396, ['0 / 396, last '], ['0', '396, last ']),
+    (7, 0, ['7, last ', ' / 0'], ['7, last ', '0']),
+    (None, 0, ['-- / 0'], ['--', '0'])])
+def test_status_shows_disk_errors_in_full(monkeypatch, rotation, rdk_x3_count, jetson_count, portrait, landscape):
+    """Both drive error counts are on the Status page in both layouts, red when above 0, and not shortened."""
+    def errors(count):
+        return None if count is None else {'count': count, 'last_error_time': 1796163258 if count else None}
+
+    monkeypatch.setattr(panel_app, 'root_disk_errors', lambda: errors(jetson_count))
     app = make_app(rotation)
+    app.sup_link = FakeLink('supervisor', dict(SYSTEM_STATUS, disk_errors=errors(rdk_x3_count)))
     app.jetson._read_at = None
     drawn, cut = [], []
-    original = ui.fit_text
+    original_fit, original_draw = ui.fit_text, ui.draw_text
 
-    def spy(font, text, max_width):
-        result = original(font, text, max_width)
-        drawn.append(result)
+    def fit_spy(font, text, max_width):
+        result = original_fit(font, text, max_width)
         if result != text:
             cut.append(text)
         return result
 
-    monkeypatch.setattr(ui, 'fit_text', spy)
+    def draw_spy(surface, font, text, colour, *args, **kwargs):
+        drawn.append((str(text), colour))
+        return original_draw(surface, font, text, colour, *args, **kwargs)
+
+    monkeypatch.setattr(ui, 'fit_text', fit_spy)
+    monkeypatch.setattr(ui, 'draw_text', draw_spy)
     app.tab = panel_app.TAB_STATUS
     app.draw()
-    assert any(text.lower().endswith('disk errors') for text in drawn), drawn
-    assert any(text.startswith('396, last ') for text in drawn), drawn
-    assert not [text for text in cut if 'Disk' in text or '396' in text], cut
+    texts = [text for text, _ in drawn]
+    labels = ['Disk errors X3 / Jetson'] if rotation == 0 else ['Disk errors', 'Disk errors']
+    assert [text for text in texts if text.startswith('Disk errors')] == labels, texts
+    assert not [text for text in cut if 'Disk' in text or 'last' in text], cut
+    # the value drawn right after each label
+    values = [texts[i + 1] for i, text in enumerate(texts[:-1]) if text.startswith('Disk errors')]
+    for value, expected in zip(values * 2 if rotation == 0 else values, portrait if rotation == 0 else landscape):
+        assert expected in value, (expected, values)
+    colours = {text: colour for text, colour in drawn}
+    any_errors = bool(rdk_x3_count) or bool(jetson_count)
+    assert any(colours[value] == ui.RED for value in values) == any_errors, values
 
 
-def test_disk_errors_row():
-    assert panel_app.disk_errors_row({'disk_errors': None})[1] == panel_app.UNKNOWN
-    assert panel_app.disk_errors_row({'disk_errors': 0}) == ('Disk errors', '0', ui.GREEN)
-    label, text, colour = panel_app.disk_errors_row({'disk_errors': 2, 'last_disk_error': 1796163258})
+def test_disk_errors_text():
+    assert panel_app.disk_errors_text(None) == (panel_app.UNKNOWN, ui.TEXT)
+    assert panel_app.disk_errors_text({'count': 0, 'last_error_time': None}) == ('0', ui.GREEN)
+    text, colour = panel_app.disk_errors_text({'count': 2, 'last_error_time': 1796163258})
     assert text.startswith('2, last ') and colour == ui.RED

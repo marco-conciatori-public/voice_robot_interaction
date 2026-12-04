@@ -12,7 +12,6 @@ Settings: configs/panel_app.yaml (no command-line arguments). On Windows the val
 override the others, for development on the PC through an SSH tunnel to the robot (see the config).
 """
 
-import os
 import sys
 import time
 import subprocess
@@ -27,7 +26,7 @@ import pygame  # noqa: E402
 
 from robot_link import panel  # noqa: E402
 from robot_link import config  # noqa: E402
-from robot_link.common import print_exception  # noqa: E402
+from robot_link.common import print_exception, root_disk_errors  # noqa: E402
 from panel import ui  # noqa: E402
 from panel import links  # noqa: E402
 
@@ -116,32 +115,16 @@ def get(dictionary, *keys):
     return dictionary
 
 
-def root_disk_errors():
-    """(error count, last error time) of the ext4 filesystem the system runs from, or (None, None) when unknown
-    (not Linux, not ext4). The kernel keeps the count in the filesystem itself until e2fsck repairs it, so a
-    count above zero means the drive has returned bad data or failed a write at some point."""
-    try:
-        root = os.stat('/').st_dev
-        # e.g. /sys/dev/block/8:1 -> .../block/sda/sda1, and the kernel's ext4 folder is named after it
-        device = Path(f'/sys/dev/block/{os.major(root)}:{os.minor(root)}').resolve().name
-        folder = Path('/sys/fs/ext4') / device
-        count = int((folder / 'errors_count').read_text().strip())
-        last = int((folder / 'last_error_time').read_text().strip()) if count else None
-        return count, last
-    except (OSError, ValueError, AttributeError):
-        return None, None
-
-
-def disk_errors_row(stats: dict) -> tuple:
-    """Status page row: green 0, red count and date of the last error."""
-    count = stats.get('disk_errors')
-    if count is None:
-        return 'Disk errors', UNKNOWN
-    if count == 0:
-        return 'Disk errors', '0', ui.GREEN
-    last = stats.get('last_disk_error')
+def disk_errors_text(errors) -> tuple:
+    """(text, colour) for a disk error count as robot_link.common.root_disk_errors gives it: green 0, red count and
+    date of the last error, UNKNOWN when it could not be read."""
+    if not isinstance(errors, dict) or errors.get('count') is None:
+        return UNKNOWN, ui.TEXT
+    if errors['count'] == 0:
+        return '0', ui.GREEN
+    last = errors.get('last_error_time')
     when = time.strftime(', last %d/%m/%y', time.localtime(last)) if last else ''
-    return 'Disk errors', f'{count}{when}', ui.RED
+    return f'{errors["count"]}{when}', ui.RED
 
 
 class JetsonStats:
@@ -167,8 +150,8 @@ class JetsonStats:
         if self._read_at is not None and now - self._read_at < self.interval:
             return self._values
         self._read_at = now
-        values = {'cpu_percent': None, 'ram_percent': None, 'temperature_c': None}
-        values['disk_errors'], values['last_disk_error'] = root_disk_errors()
+        values = {'cpu_percent': None, 'ram_percent': None, 'temperature_c': None,
+                  'disk_errors': root_disk_errors()}
         if psutil is not None:
             values['cpu_percent'] = psutil.cpu_percent(interval=None)
             values['ram_percent'] = psutil.virtual_memory().percent
@@ -524,6 +507,11 @@ class PanelApp:
                                  f' / {celsius(get(system, "temperature_c"))}'),
             ('Disk / uptime', f'{percent(get(system, "disk", "percent"))} / {duration(get(system, "uptime"))}'),
         ]
+        jetson = self.jetson.read()
+        rdk_x3_errors = disk_errors_text(get(system, 'disk_errors'))
+        jetson_errors = disk_errors_text(jetson.get('disk_errors'))
+        if self.landscape:
+            rdk_x3.append(('Disk errors',) + rdk_x3_errors)
         for interface, address in sorted((get(system, 'ips') or {}).items()):
             rdk_x3.append((interface, address))
         tailscale = get(system, 'tailscale')
@@ -537,17 +525,18 @@ class PanelApp:
             rdk_x3.append(('Main app', text, colour))
         else:
             rdk_x3.append(('Main app', UNKNOWN))
-        jetson = self.jetson.read()
         jetson_rows = [
             ('header', 'Jetson'),
             ('CPU / RAM / temp', f'{percent(jetson.get("cpu_percent"))} / {percent(jetson.get("ram_percent"))}'
                                  f' / {celsius(jetson.get("temperature_c"))}'),
-            disk_errors_row(jetson),
+            ('Disk errors',) + jetson_errors,
         ]
         if not self.landscape:
-            # the portrait page is full: the computer's name goes in the labels instead of a header row
-            labels = ('Jetson CPU / RAM / temp', 'Jetson disk errors')
-            jetson_rows = [(label,) + row[1:] for label, row in zip(labels, jetson_rows[1:])]
+            # the portrait page is full: no Jetson header, and one row for both error counts
+            both = f'{rdk_x3_errors[0]} / {jetson_errors[0]}'
+            colour = ui.RED if ui.RED in (rdk_x3_errors[1], jetson_errors[1]) else (
+                ui.GREEN if rdk_x3_errors[1] == jetson_errors[1] == ui.GREEN else ui.TEXT)
+            jetson_rows = [('Jetson CPU / RAM / temp', jetson_rows[1][1]), ('Disk errors X3 / Jetson', both, colour)]
 
         if self.landscape:
             # two columns: the robot on the left, one value per row; the two computers on the right
@@ -565,7 +554,7 @@ class PanelApp:
                 ('Voice', voice_text),
                 ('Controllers', value('connected_controllers')),
             ]
-            columns = [robot_rows, rdk_x3 + [('spacer',)] + jetson_rows + [('Link', jetson_link)]]
+            columns = [robot_rows, rdk_x3 + jetson_rows + [('Link', jetson_link)]]
         else:
             # related values share a row, so the whole page fits the portrait screen without scrolling
             robot_rows = [
