@@ -1,6 +1,9 @@
 verbose: 0
 # api key for google ai studio
 api_key_file_path: /home/jetson/GIT/voice_robot_interaction/google_ai_studio/gemini_api_key.txt
+# Gemini API version. google-genai 3.x defaults to the stable 'v1', which rejects the preview TTS voice settings
+# ("Unknown name speechConfig"); 2.x defaulted to 'v1beta'. Also read by scripts/create_message_audio.py.
+api_version: v1beta
 
 use_tts_service: True
 # time after which the image is no longer relevant (in seconds)

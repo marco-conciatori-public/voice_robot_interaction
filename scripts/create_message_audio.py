@@ -58,6 +58,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from google import genai  # noqa: E402
+from google.genai import types  # noqa: E402
 
 import args  # noqa: E402
 import utils  # noqa: E402
@@ -96,12 +97,14 @@ def create_message_audio(**kwargs) -> Path:
 
     # Read the robot's own TTS settings so this recording matches its live voice.
     tts_config_path = PROJECT_ROOT / parameters['tts_config_file']
-    tts_parameters = args.import_args(yaml_path=str(tts_config_path))['tts_parameters']
+    tts_config = args.import_args(yaml_path=str(tts_config_path))
+    tts_parameters = tts_config['tts_parameters']
     model_name = tts_parameters['model_name']
     voice_name = tts_parameters['voice_name']
 
     api_key_path = PROJECT_ROOT / parameters['api_key_file']
-    client = genai.Client(api_key=utils.get_api_key(file_path=str(api_key_path)))
+    client = genai.Client(api_key=utils.get_api_key(file_path=str(api_key_path)),
+                          http_options=types.HttpOptions(api_version=tts_config['api_version']))
 
     if verbose >= 2:
         print(f'Recording with model "{model_name}", voice "{voice_name}":\n\t{text}')
