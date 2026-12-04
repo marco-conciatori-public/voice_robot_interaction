@@ -36,6 +36,15 @@ the cloud, the camera goes through OpenCV), so a standalone Python is fine.
    lsblk -o NAME,SIZE,MODEL
    ```
 
+Learned on the first setup (December 2026):
+- If the Jetson does not boot (nothing on the network after a few minutes), move the reader to another USB
+  port: in the first port it hung before networking, in another it booted.
+- Plug the USB devices in (arm camera included) **before** switching on, never while it runs. All the
+  Jetson's USB ports share one internal hub: plugging the 16 MP camera in at runtime reset the SD reader,
+  a system file failed to read and the ext4 error count went to 1 (the panel shows it).
+- The root filesystem is never checked at boot (the initrd mounts it read-write before fsck could run), so
+  the error count only goes back to 0 with an `e2fsck` from another Linux computer, with the drive unmounted.
+
 ## 3. Network
 
 Wi-Fi (home network, phone hotspot): add the networks from the desktop.
