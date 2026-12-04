@@ -76,7 +76,7 @@ scp google_ai_studio/gemini_api_key.txt jetson@<jetson address>:GIT/voice_robot_
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
-source ~/.profile                                  # puts ~/.local/bin (uv) on the PATH
+source $HOME/.local/bin/env                        # puts ~/.local/bin (uv) on the PATH
 cd ~/GIT/voice_robot_interaction
 uv venv .venv --python 3.12                        # downloads a ready-made Python, no build
 source .venv/bin/activate
@@ -93,6 +93,11 @@ If a package has no usable build for 3.12, try an older Python: delete `.venv` a
 `--python 3.11` (or 3.10). If it still fails, see "Fallback" below.
 
 `smbus` needs a C compiler; if `gcc` is missing: `sudo apt install build-essential`.
+
+Tried on 2026-12-05 (Jetson on the 9 June 2025 image): all ready-made, no fallback needed. uv 0.13.13,
+CPython 3.12.16, numpy 2.5.5, opencv-python 5.1.0.95, google-genai 3.7.0, pygame 2.6.1, psutil 7.2.2,
+smbus 1.1.post2 (compiled in about 20 s). The repo tests pass on the Jetson with these
+(`uv pip install pytest`, then `SDL_VIDEODRIVER=dummy python -m pytest -q tests`).
 
 ## 6. Check that it works
 
