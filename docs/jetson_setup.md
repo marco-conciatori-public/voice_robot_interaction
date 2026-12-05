@@ -12,38 +12,88 @@ The system is Ubuntu 18.04 (L4T R32.7.5). Its own Python is 3.6, too old for `go
 project runs on a separate Python 3.12 in `.venv/`. The code does not use the Jetson GPU (Gemini runs in
 the cloud, the camera goes through OpenCV), so a standalone Python is fine.
 
+## How this Jetson boots (read first)
+
+The system runs from a **microSD card in the carrier board's slot**; USB drives proved unreliable (see the
+lessons at the end of step 2). The module is the eMMC version (P3448-0002, 14.7 GB eMMC, no slot of its
+own), on Yahboom's carrier.
+
+- The bootloader (U-Boot 2020.04, search order `mmc1 mmc0 usb0 nvme0 pxe dhcp`) **cannot read the carrier
+  slot**, so the kernel, initrd and hardware description (dtb) load from the **eMMC** (partition 1, label
+  `EMMCBOOT`, `/boot/extlinux/extlinux.conf`). Only the root filesystem is on the card.
+- The carrier slot is wired to the SoC controller **SDMMC3** (`sdhci@700b0400`). NVIDIA's stock dtb for
+  this module (`tegra210-p3448-0002-p3449-0000-b00.dtb`) has it switched off. NVIDIA's own board rule for
+  module revision 300 and later already configures it as an SD slot (1.8/3.3 V supply, UHS modes); only
+  `status` is missing. Not `sdhci@700b0000`: that is the slot on the SD-card version of the module.
+- The eMMC boot entry finds the card by its partition ID (`root=PARTUUID=...`), so it does not matter
+  whether Linux names it `mmcblk1` or something else. The card then runs at UHS SDR104 speed.
+
+The eMMC part is already done on this robot (December 2026); a new card only needs steps 1 and 2. To
+redo the eMMC part (new module, or eMMC wiped), see "Recreating the eMMC boot files" at the end.
+
 ## 1. Write the image
 
-1. Write the image to the drive (Win32DiskImager on Windows, or `dd bs=4M conv=fsync` on Linux), as in the
-   setup page of the website repo.
-2. Optional: expand the APP partition (the last one on the disk) to the full size with GParted. If GParted
-   offers to fix the backup GPT header, which is in the wrong place on a bigger disk, accept. Windows cannot
-   do this (it cannot read the Linux partitions and offers to format the drive: say no). The image's
-   partition is about 58 GB with about 23 GB used, so this can also wait and be done later on the Jetson
-   itself (the root filesystem can grow while mounted).
+1. Write the image to the card on the PC with Win32DiskImager (run as administrator), as in the setup page
+   of the website repo. Afterwards Windows cannot read the card (Linux partitions): normal, and if it
+   offers to format it, say no. Win32DiskImager's "Verify" then fails for the same reason; verify on Linux.
+2. Card readers: the Realtek multi-reader (`0bda:0169`) works, but in December 2026 its microSD port
+   stopped detecting the card; through a microSD-to-SD adapter in its SD port it worked. **Never use the
+   small `14cd:1212` reader**: it returned wrong data on the PC, and on the Jetson it wrote a USB command
+   block into the card as data, which wrecked the root filesystem.
+3. Grow the system partition (APP, partition 1, the last on the card) to the full card, on any Linux
+   computer, e.g. the RDK X3 (`ssh root@192.168.1.10`). The partition keeps its start and its ID, which
+   the boot entry needs. With the card as `/dev/sda` (check with `lsblk`: about 117 GB, model Multi-Card):
+   ```bash
+   umount /dev/sda1                               # the RDK X3 mounts it on its own, also after sgdisk
+   sgdisk -b /root/card_gpt_backup.bin /dev/sda   # backup of the partition table
+   sgdisk -e /dev/sda                             # backup GPT header to the real end of the card
+   sgdisk -d 1 -n 1:28672:0 -t 1:8300 -c 1:APP -u 1:5ac80d7c-40fb-4796-bd56-4110e389819b /dev/sda
+   partprobe /dev/sda; umount /dev/sda1           # it gets mounted again
+   e2fsck -f -p /dev/sda1 && resize2fs /dev/sda1
+   ```
+   28672 is APP's start sector in the 9 June image, and the ID is its PARTUUID: check both first with
+   `sgdisk -i 1 /dev/sda`. If the ID were different, the eMMC boot entry (`root=PARTUUID=...`) must be
+   changed to match.
 
 ## 2. First boot
 
-1. **Unplug the old USB stick.** The new drive is a copy of it (same partition and filesystem IDs), so with
-   both plugged in the Jetson may mount either.
-2. Plug in the new drive. The SD card goes in the Realtek reader (`0bda:0169`): an older reader
-   (`14cd:1212`) returned wrong data now and then. Tape the card in the reader and fix the reader, so the
-   robot's vibrations cannot move it.
-3. Boot, then check that the root is the new drive and has the full size:
+1. **Unplug the old USB stick, for good.** The card is a copy of it, with the same partition and
+   filesystem IDs, so with both plugged in the Jetson may start from either.
+2. With the Jetson off, push the card into the carrier slot (contacts towards the board). Plug the USB
+   devices in (arm camera included) now, never while it runs.
+3. Switch on, then check:
    ```bash
-   findmnt /          # /dev/sda1
-   df -h /            # about 115 GB for the 128 GB card
-   lsblk -o NAME,SIZE,MODEL
+   findmnt /                            # /dev/mmcblk1p1
+   df -h /                              # about 115 GB
+   dmesg | grep -i "mmc1: new"          # ultra high speed SDR104 SDXC card
    ```
 
-Learned on the first setup (December 2026):
-- If the Jetson does not boot (nothing on the network after a few minutes), move the reader to another USB
-  port: in the first port it hung before networking, in another it booted.
-- Plug the USB devices in (arm camera included) **before** switching on, never while it runs. All the
-  Jetson's USB ports share one internal hub: plugging the 16 MP camera in at runtime reset the SD reader,
-  a system file failed to read and the ext4 error count went to 1 (the panel shows it).
+If it stops at a `bash-4.4#` prompt (the initrd did not find the root filesystem within 10 s): type
+`cat /proc/cmdline` and `dmesg | grep -i mmc | tail -n 12`. If no "mmc1: new ... SD card" line appears,
+the slot does not see the card (check it is pushed in fully; the dtb on the eMMC must have SDMMC3 on).
+A root drive that is visible but was too slow can be started by hand:
+```bash
+mount /dev/mmcblk1p1 /mnt      # or /dev/sda1 for a USB drive
+cd /mnt
+mount --move . /
+exec chroot . /sbin/init       # switch_root does not exist in this initrd
+```
+
+Learned in December 2026:
+- **USB drives as the root are unreliable on this Jetson.** At a cold start U-Boot often did not find a USB
+  disk, and when U-Boot does not switch USB on, Linux sometimes sees no USB disk at all until a device is
+  plugged in at runtime (the keyboard woke it up). The old USB stick also misread data (failing flash).
+- Plug USB devices in (arm camera included) **before** switching on, never while it runs. All the Jetson's
+  USB ports share one internal hub: plugging the 16 MP camera in at runtime reset the USB card reader that
+  was the root drive then.
 - The root filesystem is never checked at boot (the initrd mounts it read-write before fsck could run), so
-  the error count only goes back to 0 with an `e2fsck` from another Linux computer, with the drive unmounted.
+  the ext4 error count (shown on the panel) only goes back to 0 with an `e2fsck` from another Linux
+  computer, with the card unmounted.
+- **Do not update the kernel packages.** `apt upgrade` would put a new kernel only in the card's `/boot`,
+  while the Jetson keeps loading the old one from the eMMC, with no matching modules. Hold them once,
+  after the first boot: `sudo apt-mark hold nvidia-l4t-kernel nvidia-l4t-kernel-dtbs nvidia-l4t-kernel-headers nvidia-l4t-initrd nvidia-l4t-bootloader nvidia-l4t-xusb-firmware`
+  (check with `apt-mark showhold`). If a kernel update is ever needed, copy the new `/boot/Image` and
+  `/boot/initrd` to the eMMC's `/boot` afterwards, and rebuild the dtb from the new stock one.
 
 ## 3. Network
 
@@ -51,7 +101,8 @@ Wi-Fi (home network, phone hotspot): add the networks from the desktop.
 
 Wired link to the RDK X3 (static, no gateway, so internet still goes through Wi-Fi):
 ```bash
-nmcli connection show                              # find the wired profile, usually "Wired connection 1"
+nmcli connection show                              # find the wired profile: "Wired connection 1", or
+                                                   # "有线连接 1" on the Chinese-language Yahboom image
 sudo nmcli connection modify "Wired connection 1" connection.id ethernet_connection
 sudo nmcli connection modify ethernet_connection ipv4.method manual ipv4.addresses 192.168.10.10/24
 sudo nmcli connection up ethernet_connection
@@ -62,7 +113,7 @@ SSH key from the PC (PowerShell), so the PC and Claude Code can log in without a
 ```powershell
 type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh jetson@<jetson address> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
 ```
-`<jetson address>` is its Wi-Fi address, or use `-J root@192.168.1.10 jetson@192.168.10.10` through the
+`<jetson address>` is its Wi-Fi address (192.168.1.6 at home), or use `-J root@192.168.1.10 jetson@192.168.10.10` through the
 RDK X3.
 
 ## 4. Code
@@ -122,7 +173,9 @@ Voice interaction uses the Gemini free tier (about 20 requests a day): one short
 ## 7. Start at boot
 
 The desktop logs in automatically (check under Settings > Users) and Startup Applications starts the
-programs. Add:
+programs (each entry is a `.desktop` file in `~/.config/autostart/`, which can also be written by hand,
+e.g. `robot_main_thread.desktop` with `Exec=bash /home/jetson/GIT/voice_robot_interaction/scripts/start_main_thread_terminal.sh`).
+Add:
 
 | Name | Command |
 |------|---------|
@@ -152,3 +205,46 @@ bash ./make_apt_repository.sh -v 3.9
 sudo apt install python3.9-full python3.9-dev
 ```
 Then in the repo `python3.9 -m venv .venv` and the same `pip install` list as in step 5.
+
+## Recreating the eMMC boot files
+
+Only needed for a new module or a wiped eMMC. Run on the Jetson started from any root drive (or adapt
+the paths on another Linux computer), from the card system's own `/boot`:
+
+```bash
+# eMMC partition 1 as ext4 that U-Boot can read: no 64bit / metadata_csum (newer mke2fs defaults)
+sudo mkfs.ext4 -L EMMCBOOT -O ^64bit,^metadata_csum /dev/mmcblk0p1   # only if it has no filesystem yet
+sudo mkdir -p /mnt/emmc && sudo mount /dev/mmcblk0p1 /mnt/emmc
+sudo mkdir -p /mnt/emmc/boot/extlinux
+sudo cp /boot/Image /boot/initrd /mnt/emmc/boot/
+
+# dtb: the stock one with the carrier slot (SDMMC3) switched on and marked as a fixed card
+D=/mnt/emmc/boot/tegra210-p3448-0002-p3449-0000-b00-sdmmc3.dtb
+sudo cp /boot/tegra210-p3448-0002-p3449-0000-b00.dtb $D
+sudo fdtput -t s $D /sdhci@700b0400 status okay
+sudo fdtput $D /sdhci@700b0400 non-removable        # empty property: no card-detect pin defined
+```
+
+`/mnt/emmc/boot/extlinux/extlinux.conf` (the PARTUUID is the card's APP partition, `sudo blkid`):
+```
+TIMEOUT 50
+DEFAULT sdcard
+
+LABEL sdcard
+      MENU LABEL 1. SD card in the carrier slot (SDMMC3)
+      LINUX /boot/Image
+      INITRD /boot/initrd
+      FDT /boot/tegra210-p3448-0002-p3449-0000-b00-sdmmc3.dtb
+      APPEND ${cbootargs} quiet root=PARTUUID=5ac80d7c-40fb-4796-bd56-4110e389819b rw rootwait rootfstype=ext4 console=ttyS0,115200n8 console=tty0 fbcon=map:0 net.ifnames=0
+
+LABEL usb
+      MENU LABEL 2. Old USB drive (sda1), original hardware description
+      LINUX /boot/Image
+      INITRD /boot/initrd
+      APPEND ${cbootargs} quiet root=/dev/sda1 rw rootwait rootfstype=ext4 console=ttyS0,115200n8 console=tty0 fbcon=map:0 net.ifnames=0
+```
+Check after a reboot: `cat /proc/device-tree/sdhci@700b0400/status` gives `okay`. Copies of the dtb
+and of this file are kept on the PC in `F:\jetson_new_drive\boot_sdslot\`.
+
+Yahboom's own guide does the same in principle ("Jetson Nano SUB TF card startup and scaling",
+yahboom.net/study/jetson-nano, with their `Nano-dtb-SDMMC.zip` for JetPack 4.6.1).
