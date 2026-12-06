@@ -4,6 +4,11 @@ api_key_file_path: /home/jetson/GIT/voice_robot_interaction/google_ai_studio/gem
 # Gemini API version. google-genai 3.x defaults to the stable 'v1', which rejects the preview TTS voice settings
 # ("Unknown name speechConfig"); 2.x defaulted to 'v1beta'. Also read by scripts/create_message_audio.py.
 api_version: v1beta
+# Longest wait (seconds) for one Gemini answer, reasoning or TTS. The free tier is sometimes very slow (on
+# 2026-12-06 a plain "raise the arm" took about 3 minutes). After this a reasoning request is dropped with the
+# reasoning_error notice, so the user knows to ask again; a TTS answer is only printed, as for any TTS error.
+# The log shows how long every call took. 0 = no limit.
+request_timeout: 120
 
 use_tts_service: True
 # time after which the image is no longer relevant (in seconds)

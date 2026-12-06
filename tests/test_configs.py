@@ -125,6 +125,13 @@ class TestServiceInterfaceConfig:
     def test_reasoning_parameters_are_accepted_by_the_reasoning_service(self, config):
         assert set(config['reasoning_parameters']) <= accepted_parameters(ReasoningService.__init__)
 
+    def test_the_request_timeout_is_a_usable_number_of_seconds(self, config):
+        # Turned into HttpOptions.timeout in milliseconds; 0 means no limit. Anything below a few seconds
+        # would cut off every normal answer, which takes several seconds even on a good day.
+        timeout = config['request_timeout']
+        assert isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+        assert timeout == 0 or timeout >= 10
+
     def test_the_cooldown_ceiling_is_above_the_default(self, config):
         rate_limit = config['rate_limit']
         assert rate_limit['default_cooldown'] <= rate_limit['max_cooldown']

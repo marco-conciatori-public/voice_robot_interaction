@@ -25,8 +25,12 @@ class GoogleAIStudioService:
     def __init__(self, shared_variable_manager, **kwargs):
         parameters = args.import_args(yaml_path=gc.CONFIG_FOLDER_PATH + 'service_interface.yaml', **kwargs)
         self.shared_variable_manager = shared_variable_manager
+        # HttpOptions.timeout is in milliseconds; None waits forever. A request that times out raises like
+        # any other API error, so it takes the existing error paths of the reasoning and TTS loops.
+        timeout_ms = int(parameters['request_timeout'] * 1000) if parameters['request_timeout'] else None
         self.client = genai.Client(api_key=utils.get_api_key(file_path=parameters['api_key_file_path']),
-                                   http_options=types.HttpOptions(api_version=parameters['api_version']))
+                                   http_options=types.HttpOptions(api_version=parameters['api_version'],
+                                                                  timeout=timeout_ms))
         self.tools = types.Tool(function_declarations=function_declarations.function_list)
         self.reasoning_parameters = parameters['reasoning_parameters']
         self.use_tts_service = parameters['use_tts_service']
@@ -180,11 +184,14 @@ class GoogleAIStudioService:
         reached_final_answer = False
         try:
             for step in range(self.max_reasoning_steps):
+                call_start = time.monotonic()
                 try:
                     text, function_calls = self.reasoning_service.send(next_contents)
                 except Exception as e:
+                    self._log_call_duration(call_name=f'Reasoning step {step}', start=call_start, failed=True)
                     self._handle_reasoning_failure(exception=e)
                     return
+                self._log_call_duration(call_name=f'Reasoning step {step}', start=call_start)
                 # The call went through, so a cooldown this request had been waiting out is over for good.
                 self._play_notice(self.reasoning_guard.register_success())
                 if not function_calls:
@@ -217,6 +224,16 @@ class GoogleAIStudioService:
                     # own interval) is the only feedback the user gets, since with TTS in a cooldown
                     # every question from here on is met with silence.
                     self._play_notice(self.tts_guard.notice_while_blocked())
+
+    def _log_call_duration(self, call_name: str, start: float, failed: bool = False) -> None:
+        """
+        Print how long one Gemini call took, with the wall-clock time so it lines up with the RDK X3's journal.
+        The free tier's answer time varies from seconds to minutes, and without this line a slow answer
+        looks the same as a robot that ignored the request.
+        """
+        if self.verbose >= 1:
+            outcome = 'failed after' if failed else 'answered in'
+            print(f'[{time.strftime("%H:%M:%S")}] {call_name}: Gemini {outcome} {time.monotonic() - start:.1f} s')
 
     def _handle_reasoning_failure(self, exception) -> None:
         """
@@ -323,6 +340,7 @@ class GoogleAIStudioService:
                         print(request)
                     time.sleep(0.02)
                     continue
+                call_start = time.monotonic()
                 try:
                     audio_response = tts_service.text_to_speech(
                         text_input=request,
@@ -330,7 +348,9 @@ class GoogleAIStudioService:
                         **self.tts_parameters,
                         verbose=self.verbose,
                     )
+                    self._log_call_duration(call_name='TTS', start=call_start)
                 except Exception as e:
+                    self._log_call_duration(call_name='TTS', start=call_start, failed=True)
                     utils.print_exception(exception=e, message='Error in TTS service')
                     audio_response = None
                     # A rate limit or an exhausted quota is temporary, so pause TTS for a while instead
