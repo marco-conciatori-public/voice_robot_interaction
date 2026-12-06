@@ -90,9 +90,11 @@ Learned in December 2026:
   the ext4 error count (shown on the panel) only goes back to 0 with an `e2fsck` from another Linux
   computer, with the card unmounted.
 - **Do not update the kernel packages.** `apt upgrade` would put a new kernel only in the card's `/boot`,
-  while the Jetson keeps loading the old one from the eMMC, with no matching modules. Hold them once,
-  after the first boot: `sudo apt-mark hold nvidia-l4t-kernel nvidia-l4t-kernel-dtbs nvidia-l4t-kernel-headers nvidia-l4t-initrd nvidia-l4t-bootloader nvidia-l4t-xusb-firmware`
-  (check with `apt-mark showhold`). If a kernel update is ever needed, copy the new `/boot/Image` and
+  while the Jetson keeps loading the old one from the eMMC, with no matching modules. Hold all the L4T
+  packages once, after the first boot (they depend on each other's exact versions, and R32.7.5 is the
+  last release for the Nano anyway):
+  `sudo apt-mark hold $(dpkg -l "nvidia-l4t-*" | awk '/^ii/{print $2}')` (27 packages, check with
+  `apt-mark showhold`). Done on this card on 2026-12-06. If a kernel update is ever needed, copy the new `/boot/Image` and
   `/boot/initrd` to the eMMC's `/boot` afterwards, and rebuild the dtb from the new stock one.
 
 ## 3. Network
