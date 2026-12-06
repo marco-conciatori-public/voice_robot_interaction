@@ -6,6 +6,7 @@ import threading
 import args
 import utils
 import global_constants as gc
+from voice_status_led import VoiceStatusLed
 from ethernet_connection.mic_stream_client import MicStreamClient
 
 
@@ -19,7 +20,7 @@ class MicrophoneListener:
         too-short clips) is unchanged; only the audio source changed.
 
         :param shared_variable_manager: instance of SharedVariableManager to manage shared variables.
-        :param hardware_interaction: used to drive the status RGB LED.
+        :param hardware_interaction: used to drive the status RGB LED (see self.status_led).
         """
         self.shared_variable_manager = shared_variable_manager
         self.hardware_interaction = hardware_interaction
@@ -43,7 +44,10 @@ class MicrophoneListener:
         # describes the received PCM (must match the RDK X3 mic stream), used to package the in-memory WAV
         self.stream_params = parameters['stream_params']
         self.save_file = parameters['save_file']
-        self.led_intensity = parameters['led_intensity']
+        # green while recording, red until the reasoning service is done with the request, then off. Passed
+        # on to GoogleAIStudioService by main_thread, which reports there when a request is finished.
+        self.status_led = VoiceStatusLed(set_rgb=self.hardware_interaction.rgb_led,
+                                         intensity=parameters['led_intensity'])
 
     def listen(self):
         """
@@ -96,8 +100,7 @@ class MicrophoneListener:
         """
         Starts a new recording.
         """
-        # Set RGB LED to green
-        self.hardware_interaction.rgb_led(red=0, green=self.led_intensity, blue=0)
+        self.status_led.recording_started()
         self.current_recording = []
         self.recording = True
         self.start_recording_timestamp = time.time()
@@ -110,8 +113,6 @@ class MicrophoneListener:
         enough audio, hands the whole clip to the reasoning service. Clips shorter than min_recording_duration
         or with no audio are dropped (accidental taps / empty holds).
         """
-        # Set RGB LED to red
-        self.hardware_interaction.rgb_led(red=self.led_intensity, green=0, blue=0)
         self.recording = False
         recording_duration = self._recorded_seconds()
         if self.verbose >= 3:
@@ -137,6 +138,9 @@ class MicrophoneListener:
                 wf.writeframes(b''.join(self.current_recording))
             # Get the bytes from the buffer
             wav_bytes_in_memory = output_buffer.getvalue()
+            # before queueing it: a request refused straight away (rate-limit cooldown) could otherwise be done,
+            # and switch the LED off, before it was counted, leaving the LED red for good.
+            self.status_led.recording_finished(accepted=True)
             self.shared_variable_manager.add_to(
                 queue_name='reasoning_requests',
                 value={'audio_bytes': wav_bytes_in_memory},
@@ -144,6 +148,7 @@ class MicrophoneListener:
             if self.verbose >= 3:
                 print('Recording accepted.')
         else:
+            self.status_led.recording_finished(accepted=False)
             if self.verbose >= 3:
                 print(f'Recording dropped ({recording_duration:.2f}s, '
                       f'{len(self.current_recording) if self.current_recording else 0} chunks).')

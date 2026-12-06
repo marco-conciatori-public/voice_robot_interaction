@@ -45,19 +45,22 @@ def main_thread(**kwargs):
         from sensors.microphone.microphone_listener import MicrophoneListener
         from ethernet_connection.speaker_client import SpeakerClient
 
-        # Initialize the Google AI Studio service interface
-        google_ai_studio_service = service_interface.GoogleAIStudioService(
-            shared_variable_manager=shared_variable_manager,
-            verbose=verbose,
-        )
-        google_ai_studio_service.start_services()
-
-        # Initialize the microphone listener (receives the RDK X3 microphone stream over the wired link)
+        # Initialize the microphone listener (receives the RDK X3 microphone stream over the wired link). Built
+        # before the service, which needs its status LED to report when each request is done.
         microphone_listener = MicrophoneListener(
             shared_variable_manager=shared_variable_manager,
             hardware_interaction=hardware_interaction,
             verbose=verbose,
         )
+
+        # Initialize the Google AI Studio service interface
+        google_ai_studio_service = service_interface.GoogleAIStudioService(
+            shared_variable_manager=shared_variable_manager,
+            status_led=microphone_listener.status_led,
+            verbose=verbose,
+        )
+        google_ai_studio_service.start_services()
+
         microphone_listener.start_listening()
 
         # TTS audio is played on the RDK X3 speakers (via the ReSpeaker), sent over the wired link.

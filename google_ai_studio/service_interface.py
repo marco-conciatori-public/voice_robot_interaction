@@ -23,9 +23,13 @@ class GoogleAIStudioService:
     It manages the communication with the Google AI Studio API and handles requests and responses.
     """
 
-    def __init__(self, shared_variable_manager, **kwargs):
+    def __init__(self, shared_variable_manager, status_led=None, **kwargs):
+        """
+        :param status_led: optional VoiceStatusLed, told when each request is done (it is red until then).
+        """
         parameters = args.import_args(yaml_path=gc.CONFIG_FOLDER_PATH + 'service_interface.yaml', **kwargs)
         self.shared_variable_manager = shared_variable_manager
+        self.status_led = status_led
         # HttpOptions.timeout is in milliseconds; None waits forever. A request that times out raises like
         # any other API error, so it takes the existing error paths of the reasoning and TTS loops.
         timeout_ms = int(parameters['request_timeout'] * 1000) if parameters['request_timeout'] else None
@@ -138,7 +142,12 @@ class GoogleAIStudioService:
             try:
                 request = self.shared_variable_manager.pop_from(queue_name='reasoning_requests')
                 if request is not None:
-                    self._handle_reasoning_request(request)
+                    try:
+                        self._handle_reasoning_request(request)
+                    finally:
+                        # every way out, errors included: the LED is red until the request is over
+                        if self.status_led is not None:
+                            self.status_led.request_done()
                 else:
                     # Idle passes are what makes the recovery announcement possible: a cooldown running
                     # out is not an event anything else would notice, and waiting for the next request
