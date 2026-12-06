@@ -40,6 +40,7 @@ class FrameStreamerClient:
 
     def connect(self) -> None:
         connection_established = False
+        refusal_reported = False
         if self.verbose >= 2:
             print('Starting frame streamer client...')
         while not connection_established:
@@ -50,11 +51,30 @@ class FrameStreamerClient:
                     print(f'\tFrame streamer connected to {self.host}:{self.port}')
                 connection_established = True
             except socket.error as e:
-                utils.print_exception(exception=e, message='Error connecting frame streamer')
-                if self.verbose >= 1:
-                    print(f'\tConnection failed. Retrying in {self.retry_interval} seconds...')
-                connection_established = False
+                self.socket.close()
+                self.socket = None
+                refusal_reported = self._report_connect_failure(exception=e, refusal_reported=refusal_reported)
                 time.sleep(self.retry_interval)
+
+    def _report_connect_failure(self, exception: Exception, refusal_reported: bool) -> bool:
+        """
+        Report a failed connection attempt and return whether a refusal has now been reported.
+
+        A refused connection is the normal state, not an error: the RDK X3 only listens on this port while
+        its ROS2/VR connection is switched on (the relay node is part of that launch), which is off at every
+        start. Printing a traceback for it every retry_interval buried the rest of the log, so a refusal is
+        reported once, in one line, and then retried quietly. Anything else (no route, timeout, ...) still
+        gets the full report every time, since that points at the link itself.
+        """
+        if isinstance(exception, ConnectionRefusedError):
+            if not refusal_reported and self.verbose >= 1:
+                print(f'\tFrame streamer: {self.host}:{self.port} not listening (ROS2/VR connection off on the '
+                      f'RDK X3?). Retrying every {self.retry_interval} s without further messages.')
+            return True
+        utils.print_exception(exception=exception, message='Error connecting frame streamer')
+        if self.verbose >= 1:
+            print(f'\tConnection failed. Retrying in {self.retry_interval} seconds...')
+        return refusal_reported
 
     def _get_latest_jpeg(self) -> bytes:
         frame_dict = self.shared_variable_manager.get_variable(variable_name='latest_camera_image')
