@@ -143,6 +143,34 @@ class TestServiceInterfaceConfig:
         assert config['max_reasoning_steps'] >= 2
 
 
+class TestCameraOnDemandConfig:
+    """
+    The arm camera is opened only when needed, and its timings live in three files. Re-opening a closed
+    camera takes about 2 s to the first frame (measured on the robot), which the waits have to allow for.
+    """
+
+    # seconds from opening the closed camera to its first frame, measured on the Jetson (2026-12-06)
+    REOPEN_TIME = 2.0
+
+    @pytest.fixture
+    def camera(self):
+        return load_config('usb_camera.yaml')
+
+    def test_the_idle_time_is_off_or_longer_than_a_reopen(self, camera):
+        # 0 keeps the camera open; a few seconds would close and reopen it between two looks of one request
+        assert camera['idle_close_time'] == 0 or camera['idle_close_time'] >= 5 * self.REOPEN_TIME
+
+    def test_the_model_waits_long_enough_for_a_closed_camera(self):
+        service = load_config('service_interface.yaml')
+        assert service['camera_wait_timeout'] > self.REOPEN_TIME
+        assert isinstance(service['prewarm_camera'], bool)
+
+    def test_the_stream_accepts_every_live_frame(self, camera):
+        # a frame arrives every 1/frame_rate s while the camera is open; a limit below that drops live frames
+        streamer = load_config('frame_streamer.yaml')
+        assert streamer['max_frame_age'] > 1.0 / camera['frame_rate']
+
+
 class TestAudioNotices:
     """
     Every pre-recorded clip the robot might need, checked for existence and format.

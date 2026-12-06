@@ -7,3 +7,7 @@ port: 65433
 
 # If the connection fails or drops, the client will retry to connect after this interval.
 retry_interval: 20 # seconds
+
+# Frames older than this are not sent ("no frame yet" instead). The camera captures every ~0.2 s while open, so
+# an older frame is a left-over from before it was closed: sending it would show the app a frozen picture.
+max_frame_age: 1.0 # seconds

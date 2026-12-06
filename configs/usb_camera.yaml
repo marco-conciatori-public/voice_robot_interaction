@@ -6,6 +6,12 @@ height: 480
 frame_rate: 5
 
 max_reading_errors: 5
+
+# The camera is only open while its frames are wanted (a voice request, get_camera_image, or the VR app
+# watching the arm camera stream). After this many seconds without a request it is closed, and the kernel then
+# suspends it within ~3 s: no power draw, no heat. Re-opening takes ~2 s to the first frame.
+# 0 = keep it open for the whole run (the old behaviour).
+idle_close_time: 30 # seconds
 # allowed values: OpenCV codes (https://docs.opencv.org/3.4/d4/da8/group__imgcodecs.html)
 image_format: .jpg
 #image_format: null

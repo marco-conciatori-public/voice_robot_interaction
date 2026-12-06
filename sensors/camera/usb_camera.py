@@ -3,9 +3,15 @@ import time
 
 import args
 import utils
+from sensors.camera import camera_demand
 
 
 class UsbCamera:
+    # How often a closed camera checks whether frames were requested. Re-opening takes ~2 s anyway.
+    DEMAND_POLL_INTERVAL = 0.1  # seconds
+    # Wait before trying again after the camera failed to open or kept failing to read (e.g. unplugged).
+    REOPEN_RETRY_INTERVAL = 5  # seconds
+
     def __init__(self, shared_variable_manager=None, **kwargs):
         parameters = args.import_args(
             # yaml_path=gc.CONFIG_FOLDER_PATH + 'usb_camera.yaml',
@@ -20,6 +26,7 @@ class UsbCamera:
         self.verbose = parameters['verbose']
         self.max_reading_errors = parameters['max_reading_errors']
         self.image_format = parameters['image_format']
+        self.idle_close_time = parameters['idle_close_time']
         self.shared_variable_manager = shared_variable_manager
 
         # this should be "1 / self.frame_rate", but it is better if the sampling frequency is higher than the signal
@@ -40,11 +47,16 @@ class UsbCamera:
             else:
                 print('Error: could not open camera')
 
+    def close_camera(self) -> None:
+        if self.video is not None:
+            try:
+                self.video.release()
+            except Exception:
+                pass
+            self.video = None
+
     def __del__(self):
-        try:
-            self.video.release()
-        except:
-            pass
+        self.close_camera()
         if self.shared_variable_manager is not None:
             self.shared_variable_manager.remove_from(queue_name='running_components', value='usb_camera')
 
@@ -67,41 +79,88 @@ class UsbCamera:
         ret, jpeg = cv2.imencode('.jpg', image)
         return jpeg.tobytes()
 
+    def _mark_running(self, running: bool) -> None:
+        if running:
+            # add_to appends every time, so only add when missing: the camera is opened again and again
+            if not self.shared_variable_manager.has_value(queue_name='running_components', value='usb_camera'):
+                self.shared_variable_manager.add_to(queue_name='running_components', value='usb_camera')
+        else:
+            self.shared_variable_manager.remove_from(queue_name='running_components', value='usb_camera')
+
+    def _open_on_demand(self) -> bool:
+        """Open the camera; on failure report it, release it and return False."""
+        self.open_camera()
+        if self.video.isOpened():
+            self._mark_running(True)
+            return True
+        self.close_camera()
+        self._mark_running(False)
+        return False
+
+    def _store_frame(self, image) -> None:
+        if self.image_format is not None:
+            ret, image = cv2.imencode(self.image_format, image)
+        # The .tobytes() method converts the numpy array to a bytes object
+        image_dict = {
+            'image': image.tobytes(),
+            'timestamp': time.time(),
+            'format': self.image_format,
+        }
+        self.shared_variable_manager.set_variable(variable_name='latest_camera_image', value=image_dict)
+
     def ready_latest_image(self) -> None:
+        """
+        Keep 'latest_camera_image' fresh while frames are wanted, and the camera closed otherwise.
+
+        The camera is open only while frames were requested within the last idle_close_time seconds
+        (camera_demand.request_frames, called by the reasoning service and the frame streamer); a released
+        camera is suspended by the kernel and stops drawing power and heating up. idle_close_time 0 keeps it
+        open for the whole run, as before. The camera is opened once at start anyway, so a missing or broken
+        camera is reported while someone is still watching the console, then closes after the idle time.
+
+        A camera that fails to open or keeps failing to read is closed and tried again on a later request,
+        instead of ending this thread for the rest of the run (unplugged and plugged back in, it recovers).
+        """
         assert self.shared_variable_manager is not None, ('shared_variable_manager must be provided to use '
                                                           '"ready_latest_image".')
-        try:
-            self.open_camera()
-            streak_error_count = 0
-            self.shared_variable_manager.add_to(queue_name='running_components', value='usb_camera')
-            while streak_error_count < self.max_reading_errors:
-                try:
-                    success, image = self.video.read()
-                    if not success:
-                        streak_error_count += 1
-                        if self.verbose >= 2:
-                            print('Error: could not read current frame.')
-                    else:
-                        streak_error_count = 0
-                        if self.image_format is not None:
-                            ret, image = cv2.imencode(self.image_format, image)
+        camera_demand.request_frames(self.shared_variable_manager)
+        streak_error_count = 0
+        while True:
+            try:
+                if self.video is None:
+                    if not camera_demand.camera_wanted(self.shared_variable_manager, self.idle_close_time):
+                        time.sleep(self.DEMAND_POLL_INTERVAL)
+                        continue
+                    if not self._open_on_demand():
+                        time.sleep(self.REOPEN_RETRY_INTERVAL)
+                        continue
+                    streak_error_count = 0
 
-                        # The .tobytes() method converts the numpy array to a bytes object
-                        image_bytes = image.tobytes()
-                        image_dict = {
-                            'image': image_bytes,
-                            'timestamp': time.time(),
-                            'format': self.image_format,
-                        }
-                        self.shared_variable_manager.set_variable(variable_name='latest_camera_image', value=image_dict)
-                except Exception as e:
+                success, image = self.video.read()
+                if success:
+                    streak_error_count = 0
+                    self._store_frame(image)
+                else:
                     streak_error_count += 1
                     if self.verbose >= 2:
-                        utils.print_exception(exception=e, message='Error in USB camera')
-                time.sleep(self.sleep_time)
+                        print('Error: could not read current frame.')
+            except Exception as e:
+                streak_error_count += 1
+                if self.verbose >= 2:
+                    utils.print_exception(exception=e, message='Error in USB camera')
 
-            self.shared_variable_manager.remove_from(queue_name='running_components', value='usb_camera')
-            print('Too many errors in reading usb camera frames, closing camera')
-        except Exception as e:
-            self.shared_variable_manager.remove_from(queue_name='running_components', value='usb_camera')
-            utils.print_exception(exception=e, message='Error in USB camera')
+            if streak_error_count >= self.max_reading_errors:
+                print(f'Too many errors in reading usb camera frames, closing camera. Retrying on the next '
+                      f'request, at most every {self.REOPEN_RETRY_INTERVAL} s.')
+                self.close_camera()
+                self._mark_running(False)
+                streak_error_count = 0
+                time.sleep(self.REOPEN_RETRY_INTERVAL)
+                continue
+
+            if not camera_demand.camera_wanted(self.shared_variable_manager, self.idle_close_time):
+                self.close_camera()
+                if self.verbose >= 2:
+                    print(f'Arm camera closed: no frames requested for {self.idle_close_time} s.')
+                continue
+            time.sleep(self.sleep_time)

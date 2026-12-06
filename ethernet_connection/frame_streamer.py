@@ -5,6 +5,7 @@ import args
 import utils
 import global_constants as gc
 from robot_link import protocol
+from sensors.camera import camera_demand
 
 
 # Formats (as stored in 'latest_camera_image'["format"]) that we can forward to the RDK X3 as-is.
@@ -17,14 +18,17 @@ class FrameStreamerClient:
     the RDK X3 over the wired link, so the RDK X3 can republish it as a ROS2 topic for the VR/mobile apps
     (Option B).
 
-    It does NOT open the camera itself: it reuses the JPEG frames already captured by UsbCamera and stored
-    in the shared variable manager ('latest_camera_image'), so the single /dev/video device is never opened
-    twice.
+    It does NOT open the camera itself: it reuses the JPEG frames captured by UsbCamera and stored in the
+    shared variable manager ('latest_camera_image'), so the single /dev/video device is never opened twice.
+    The camera is only open while frames are wanted, so every request from the RDK X3 also asks for frames
+    (camera_demand.request_frames): an app watching the stream keeps the camera open, and it closes again
+    idle_close_time seconds after the app stops.
 
     Protocol (pull): the RDK X3 is the TCP server. It sends a 1-byte request for each frame it wants, but
     only while an app is subscribed to the topic. This client replies with a 4-byte big-endian length prefix
-    followed by the JPEG bytes (a length of 0 means "no frame available yet"). So nothing is sent unless the
-    RDK X3 asks, and when no app is watching this thread simply blocks idle on recv().
+    followed by the JPEG bytes (a length of 0 means "no frame available yet", which is also the answer while
+    the camera is starting, ~2 s, and for a left-over frame older than max_frame_age). So nothing is sent
+    unless the RDK X3 asks, and when no app is watching this thread simply blocks idle on recv().
 
     This is a separate socket/port from the JSON command channel (EthernetClient), so the two never mix.
     """
@@ -35,6 +39,7 @@ class FrameStreamerClient:
         self.host = parameters['host']
         self.port = parameters['port']
         self.retry_interval = parameters['retry_interval']
+        self.max_frame_age = parameters['max_frame_age']
         self.verbose = parameters['verbose']
         self.socket = None
 
@@ -77,7 +82,12 @@ class FrameStreamerClient:
         return refusal_reported
 
     def _get_latest_jpeg(self) -> bytes:
-        frame_dict = self.shared_variable_manager.get_variable(variable_name='latest_camera_image')
+        """
+        Ask for camera frames (each request from the RDK X3 keeps the camera open) and return the latest JPEG,
+        or b'' ("no frame yet") while the camera is starting or only an old left-over frame exists.
+        """
+        camera_demand.request_frames(self.shared_variable_manager)
+        frame_dict = camera_demand.get_fresh_frame(self.shared_variable_manager, max_age=self.max_frame_age)
         if frame_dict is None:
             return b''
         image_format = frame_dict.get('format')

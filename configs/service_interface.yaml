@@ -13,6 +13,11 @@ request_timeout: 120
 use_tts_service: True
 # time after which the image is no longer relevant (in seconds)
 image_spoilage_time: 5
+# The arm camera is opened only when needed (idle_close_time in usb_camera.yaml). get_camera_image waits up to
+# this many seconds for a fresh frame: re-opening a closed camera takes ~2 s to the first frame.
+camera_wait_timeout: 5
+# Open the camera as soon as a voice request starts, so its start-up overlaps the model's answer time.
+prewarm_camera: True
 
 # Agentic reasoning loop: max observe-act steps the model may take for one request, and how long to
 # wait (seconds) after dispatching a motion before letting the model observe its result. When a call

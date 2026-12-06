@@ -16,6 +16,9 @@ class SharedVariableManager:
         # Shared variables
         # this is a dict containing the raw bytes in 'image' and the acquisition time in 'timestamp'
         self.latest_camera_image = None
+        # time.time() of the last request for arm camera frames: the camera is only kept open while this is recent
+        # (see sensors/camera/camera_demand.py)
+        self.camera_demand_time = 0.0
 
         # Locks for thread safety
         self.reasoning_requests_lock = threading.Lock()
@@ -24,6 +27,7 @@ class SharedVariableManager:
         self.audio_to_play_lock = threading.Lock()
         self.received_ethernet_data_lock = threading.Lock()
         self.latest_camera_image_lock = threading.Lock()
+        self.camera_demand_time_lock = threading.Lock()
 
         # variables and locks for components logic
         self.running_components = []

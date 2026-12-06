@@ -9,6 +9,7 @@ import args
 import utils
 import global_constants as gc
 from robot_link import endpoints
+from sensors.camera import camera_demand
 from google_ai_studio import tts_service
 from google_ai_studio import rate_limit_guard
 from google_ai_studio import function_declarations
@@ -36,6 +37,10 @@ class GoogleAIStudioService:
         self.use_tts_service = parameters['use_tts_service']
         self.tts_parameters = parameters['tts_parameters']
         self.image_spoilage_time = parameters['image_spoilage_time']
+        # The arm camera is opened on demand (sensors/camera/camera_demand.py): how long get_camera_image waits
+        # for a fresh frame, and whether a voice request opens the camera already while the model thinks.
+        self.camera_wait_timeout = parameters['camera_wait_timeout']
+        self.prewarm_camera = parameters['prewarm_camera']
         # Agentic loop bounds: how many observe-act steps one request may take, and how long to wait
         # after dispatching a motion before letting the model observe its result.
         self.max_reasoning_steps = parameters['max_reasoning_steps']
@@ -165,6 +170,11 @@ class GoogleAIStudioService:
             # silence, since the user has just spoken and deserves to know why nothing happens.
             self._play_notice(self.reasoning_guard.notice_while_blocked())
             return
+
+        if self.prewarm_camera:
+            # The model may well ask for an image; the closed camera needs ~2 s to its first frame, which then
+            # overlaps the model's own answer time instead of being added to it.
+            camera_demand.request_frames(self.shared_variable_manager)
 
         # When history is not persisted across requests, start each one from a clean transcript.
         if not self.reasoning_service.remember_history:
@@ -419,25 +429,21 @@ class GoogleAIStudioService:
 
     def get_camera_image(self):
         """
-        The latest arm camera frame, or None if there is no usable one.
+        A fresh arm camera frame (younger than image_spoilage_time), or None if none arrived in time.
 
-        Both failure cases return None rather than raising, so _execute_function_calls can report them back
-        to the model as a tool result and let it retry:
-          - No frame at all. 'latest_camera_image' stays None until the UsbCamera thread captures its first
-            frame, and stays None for the whole run if the camera could not be opened. Without this check a
-            request arriving in that window raised TypeError ('NoneType' is not subscriptable), which
-            propagated out of the unguarded run_reasoning_service loop and silently killed the reasoning
-            thread: voice interaction then stopped working until the process was restarted.
-          - Stale frame. The camera thread has stopped refreshing it, so acting on it would mean acting on
-            what the robot saw seconds ago.
+        The camera is opened on demand, so this asks for frames and waits up to camera_wait_timeout seconds
+        for a fresh one (about 2 s when the camera was closed, nothing when it is already running).
+
+        No frame returns None rather than raising, so _execute_function_calls can report it back to the model
+        as a tool result and let it retry. That covers a camera that failed to open or stopped delivering, and
+        an old frame left over from before the camera was closed: acting on it would mean acting on what the
+        robot saw a while ago. (Raising here once killed the reasoning thread for the rest of the run: a
+        TypeError on a None frame escaped the unguarded run_reasoning_service loop.)
         """
-        image_dict = self.shared_variable_manager.get_variable(variable_name='latest_camera_image')
-        if image_dict is None:
-            warnings.warn('No camera image available yet: the USB camera has not produced a frame '
-                          '(it may still be starting up, or it failed to open).')
+        frame = camera_demand.wait_for_fresh_frame(self.shared_variable_manager, max_age=self.image_spoilage_time,
+                                                   timeout=self.camera_wait_timeout)
+        if frame is None:
+            warnings.warn(f'No fresh camera image within {self.camera_wait_timeout} s: the USB camera did not '
+                          f'deliver a frame (it failed to open, or it is unplugged).')
             return None
-        image_age = time.time() - image_dict['timestamp']
-        if image_age >= self.image_spoilage_time:
-            warnings.warn(f'Image is too old ({image_age} s). Please wait for a new image to be captured')
-            return None
-        return image_dict['image']
+        return frame['image']
