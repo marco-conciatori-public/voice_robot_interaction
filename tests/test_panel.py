@@ -120,6 +120,21 @@ def test_link_states_and_commands():
     assert wait_for(lambda: link.state() == links.STATE_DOWN)
 
 
+def test_link_passes_other_messages_to_on_message():
+    server = FakeServer(panel.MSG_SYSTEM_STATUS)
+    received = []
+    link = links.Link('test', '127.0.0.1', server.port, panel.MSG_SYSTEM_STATUS, heartbeat_timeout=0.3,
+                      retry_interval=0.1, on_message={panel.MSG_POWER_OFF: received.append})
+    link.start()
+    assert wait_for(lambda: link.state() == links.STATE_OK)
+    protocol.send_command(server.connection, panel.MSG_POWER_OFF, {'reason': panel.POWER_OFF_REASON_BUTTONS})
+    assert wait_for(lambda: received)
+    assert received == [{'reason': panel.POWER_OFF_REASON_BUTTONS}]
+    assert link.state() == links.STATE_OK  # still connected, statuses still read
+    server.connection.shutdown(socket.SHUT_RDWR)
+    server.connection.close()
+
+
 # ---------------------------------------------------------------------- drawing
 
 ROBOT_STATUS = {
@@ -210,6 +225,20 @@ def test_stop_and_confirmation():
     assert not [sent for sent in app.sup_link.sent if sent[0] == panel.SUP_CMD_REBOOT]
     buttons['reboot'].action()
     assert (panel.SUP_CMD_REBOOT, {'confirm': True}) in app.sup_link.sent
+
+
+@pytest.mark.parametrize('shutdown_jetson_too', [True, False])
+def test_power_off_notice_shuts_the_jetson_down_after_the_delay(shutdown_jetson_too):
+    # however the robot shutdown was asked (here, or the robot's body buttons), the supervisor's notice decides
+    app = make_app(0)
+    app.p['shutdown_jetson_too'] = shutdown_jetson_too
+    app.handle_power_off()
+    assert app.jetson_shutdown_at is None and app.toast is None  # nothing announced yet
+    app.on_power_off({'reason': panel.POWER_OFF_REASON_BUTTONS})
+    app.handle_power_off()
+    assert (app.jetson_shutdown_at is not None) == shutdown_jetson_too
+    assert app.toast is not None and 'shutting down' in app.toast[0].lower()
+    assert app.power_off_notice is None  # handled once
 
 
 def test_status_is_json_shaped():

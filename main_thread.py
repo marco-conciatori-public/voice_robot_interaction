@@ -1,9 +1,13 @@
 import time
 import threading
+import subprocess
 
 import args
 import utils
 import global_constants as gc
+from robot_link import panel
+from robot_link import endpoints
+from panel.links import Link
 from sensors.camera.usb_camera import UsbCamera
 from hardware_interaction import HardwareInteraction
 from thread_shared_variables import SharedVariableManager
@@ -67,6 +71,9 @@ def main_thread(**kwargs):
         speaker_client = SpeakerClient(verbose=verbose)
     elif verbose >= 1:
         print('Google voice interaction disabled (enable_voice_interaction=False).')
+
+    if parameters['power_off_with_rdk_x3']:
+        start_power_off_listener(command=parameters['power_off_command'], verbose=verbose)
 
     ethernet_client_kwargs = {
         'shared_variable_manager': shared_variable_manager,
@@ -142,6 +149,29 @@ def main_thread(**kwargs):
         else:
             time.sleep(0.2)
         time.sleep(0.05)
+
+
+def start_power_off_listener(command: list, verbose: int = 0) -> Link:
+    """
+    Powers the Jetson off when the RDK X3 shuts the robot down (Shut down on the touch panel, or the two buttons on
+    the robot's body held together): the RDK X3 supervisor announces it (robot_link.panel.MSG_POWER_OFF) to every
+    client right before powering itself off. The supervisor is a separate service on the RDK X3, so this works
+    with the RDK X3 main app down as well. The link reconnects on its own; its status messages are not used.
+    """
+    def power_off(message_args: dict) -> None:
+        print(f'The RDK X3 is shutting the robot down (asked by: {message_args.get("reason")}): '
+              f'powering the Jetson off')
+        try:
+            subprocess.Popen(command)
+        except Exception as e:
+            utils.print_exception(exception=e, message='Jetson power off failed')
+
+    link = Link('power_off', endpoints.ROBOT_HOST, endpoints.SUPERVISOR_PORT, panel.MSG_SYSTEM_STATUS,
+                panel.SUPERVISOR_HEARTBEAT_TIMEOUT, retry_interval=5.0,
+                # its connection errors every retry while the RDK X3 is down are not worth printing
+                verbose=min(verbose, 1), on_message={panel.MSG_POWER_OFF: power_off})
+    link.start()
+    return link
 
 
 def keep_restarting_ethernet_client(shared_variable_manager: SharedVariableManager,

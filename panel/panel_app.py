@@ -195,8 +195,11 @@ class PanelApp:
                   'verbose': self.verbose}
         self.app_link = links.Link('main_app', host, parameters['panel_port'], panel.MSG_STATUS,
                                    panel.HEARTBEAT_TIMEOUT, **common)
+        # set by the supervisor link's thread when the RDK X3 shuts the robot down, read by the UI loop
+        self.power_off_notice = None
         self.sup_link = links.Link('supervisor', host, parameters['supervisor_port'], panel.MSG_SYSTEM_STATUS,
-                                   panel.SUPERVISOR_HEARTBEAT_TIMEOUT, **common)
+                                   panel.SUPERVISOR_HEARTBEAT_TIMEOUT,
+                                   on_message={panel.MSG_POWER_OFF: self.on_power_off}, **common)
         self.app_link.start()
         self.sup_link.start()
         self.jetson = JetsonStats(parameters['jetson_thermal_zone_type'])
@@ -238,11 +241,9 @@ class PanelApp:
                 if not result.get('ok'):
                     self.show_toast(f'{label} failed: {result.get("error")}', ui.RED)
                     continue
-                if name == panel.SUP_CMD_SHUTDOWN and self.p['shutdown_jetson_too']:
-                    self.jetson_shutdown_at = time.monotonic() + self.p['jetson_shutdown_delay']
-                    self.show_toast(f'RDK X3 shutting down, Jetson in {self.p["jetson_shutdown_delay"]:.0f} s',
-                                    ui.YELLOW)
-                elif name in (panel.SUP_CMD_REBOOT, panel.SUP_CMD_SHUTDOWN):
+                if name == panel.SUP_CMD_SHUTDOWN:
+                    continue  # the supervisor's MSG_POWER_OFF, just before this result, says it (handle_power_off)
+                if name == panel.SUP_CMD_REBOOT:
                     self.show_toast(f'{label}: started', ui.YELLOW)
                 else:
                     self.show_toast(f'{label}: done', ui.GREEN)
@@ -261,6 +262,28 @@ class PanelApp:
         if self.confirm_key == key and time.monotonic() < self.confirm_deadline:
             return 'Tap again'
         return label
+
+    def on_power_off(self, message_args: dict) -> None:
+        # link thread: only hand it over to the UI loop
+        self.power_off_notice = message_args
+
+    def handle_power_off(self) -> None:
+        """The RDK X3 is shutting the robot down (Shut down here, or the body buttons held together): the Jetson
+        follows after jetson_shutdown_delay. The Jetson main app powers it off too (main_thread.py), so it goes
+        down even without the panel."""
+        notice, self.power_off_notice = self.power_off_notice, None
+        if notice is None:
+            return
+        reason = notice.get('reason')
+        if self.verbose >= 1:
+            print(f'RDK X3 shutting the robot down (asked by: {reason})')
+        if self.p['shutdown_jetson_too']:
+            if self.jetson_shutdown_at is None:
+                self.jetson_shutdown_at = time.monotonic() + self.p['jetson_shutdown_delay']
+            self.show_toast(f'Shutting down: RDK X3 now, Jetson in {self.p["jetson_shutdown_delay"]:.0f} s',
+                            ui.YELLOW)
+        else:
+            self.show_toast('RDK X3 shutting down', ui.YELLOW)
 
     def shutdown_jetson_if_due(self) -> None:
         if self.jetson_shutdown_at is None or time.monotonic() < self.jetson_shutdown_at:
@@ -759,6 +782,7 @@ class PanelApp:
         while running:
             running = self.handle_events()
             self.handle_results()
+            self.handle_power_off()
             self.shutdown_jetson_if_due()
             self.draw()
             clock.tick(self.p['fps'])

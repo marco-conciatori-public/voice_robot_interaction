@@ -4,7 +4,8 @@ Network links of the touch panel to the two servers on the RDK X3 (layout of eve
   - the supervisor: system status, recovery actions.
 
 A Link reconnects forever on its own thread. It keeps the latest status message and when it arrived, and queues
-the command results. The UI never reads a status without asking how fresh it is (state()): a link that is down or
+the command results; any other message goes to its on_message callback, if it has one (on the link thread).
+main_thread.py uses a Link too, to hear the supervisor's MSG_POWER_OFF. The UI never reads a status without asking how fresh it is (state()): a link that is down or
 silent shows "unknown", never stale values.
 """
 
@@ -37,7 +38,8 @@ def _configure_socket(connection) -> None:
 
 class Link:
     def __init__(self, name: str, host: str, port: int, status_message: str, heartbeat_timeout: float,
-                 retry_interval: float = 1.0, connect_timeout: float = 2.0, verbose: int = 0):
+                 retry_interval: float = 1.0, connect_timeout: float = 2.0, verbose: int = 0,
+                 on_message: dict = None):
         self.name = name
         self.host = host
         self.port = port
@@ -46,6 +48,7 @@ class Link:
         self.retry_interval = retry_interval
         self.connect_timeout = connect_timeout
         self.verbose = verbose
+        self.on_message = dict(on_message or {})  # message name -> callable(args), run on the link thread
 
         self._socket = None
         self._send_lock = threading.Lock()
@@ -129,6 +132,8 @@ class Link:
                         self._status_time = time.monotonic()
                     elif message['name'] == panel.MSG_COMMAND_RESULT:
                         self._results.put(message['args'])
+                    elif message['name'] in self.on_message:
+                        self.on_message[message['name']](message['args'])
             except (OSError, ValueError) as e:
                 # ValueError: a malformed JSON message; drop the connection and start clean
                 if self.verbose >= 2:

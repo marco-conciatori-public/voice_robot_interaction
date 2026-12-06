@@ -11,3 +11,10 @@ verbose: 3
 # When False, the arm-camera streaming and the ethernet command channel keep working normally, and the
 # voice-only libraries (google genai, pyaudio, sounddevice) are never imported.
 enable_voice_interaction: True
+
+# Power the Jetson off when the RDK X3 shuts the robot down (Shut down on the touch panel, or the two buttons on the
+# robot's body held together), so its SD card never loses power mid-write. The RDK X3 supervisor announces it on
+# its link (robot_link.panel.MSG_POWER_OFF). No sudo: polkit lets the user of the active desktop session power
+# off, and this app runs in that session (autostart).
+power_off_with_rdk_x3: true
+power_off_command: ['systemctl', 'poweroff']
