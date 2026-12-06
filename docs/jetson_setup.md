@@ -183,9 +183,12 @@ Add:
 |------|---------|
 | Robot main thread | `bash /home/jetson/GIT/voice_robot_interaction/scripts/start_main_thread_terminal.sh` |
 | Touch panel | `/home/jetson/GIT/voice_robot_interaction/.venv/bin/python /home/jetson/GIT/voice_robot_interaction/panel/panel_app.py` |
+| Change resolution | `bash /home/jetson/GIT/voice_robot_interaction/scripts/change_resolution.sh` |
 
-`scripts/change_resolution.sh` (`xrandr --fb 1920x1080`) is only for using the desktop over VNC with no
-screen attached. Do not add it while the touch panel is connected: it would fight the panel's 720x1280.
+`scripts/change_resolution.sh` makes the desktop 1920x1080 for VNC when no screen is attached (otherwise it
+starts at 640x480). With a screen connected, such as the touch panel, it does nothing, so it is safe at every
+login. It only looks at login: after unplugging the screen, run it again by hand (over SSH:
+`DISPLAY=:0 bash ~/GIT/voice_robot_interaction/scripts/change_resolution.sh`); after plugging one in, reboot.
 
 ## What was dropped from the old notes
 
