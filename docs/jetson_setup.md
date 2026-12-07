@@ -182,13 +182,26 @@ Add:
 | Name | Command |
 |------|---------|
 | Robot main thread | `bash /home/jetson/GIT/voice_robot_interaction/scripts/start_main_thread_terminal.sh` |
-| Touch panel | `/home/jetson/GIT/voice_robot_interaction/.venv/bin/python /home/jetson/GIT/voice_robot_interaction/panel/panel_app.py` |
 | Change resolution | `bash /home/jetson/GIT/voice_robot_interaction/scripts/change_resolution.sh` |
 
 `scripts/change_resolution.sh` makes the desktop 1920x1080 for VNC when no screen is attached (otherwise it
 starts at 640x480). With a screen connected, such as the touch panel, it does nothing, so it is safe at every
 login. It only looks at login: after unplugging the screen, run it again by hand (over SSH:
 `DISPLAY=:0 bash ~/GIT/voice_robot_interaction/scripts/change_resolution.sh`); after plugging one in, reboot.
+
+The touch panel is not a Startup Applications entry but a systemd user service, `robot_panel`
+(`scripts/robot_panel.service`): it starts with the desktop session and is restarted if it crashes. Install it
+once, as the `jetson` user (no sudo):
+
+```bash
+bash ~/GIT/voice_robot_interaction/scripts/install_panel_service.sh
+systemctl --user status robot_panel          # restart / stop / start
+journalctl --user -u robot_panel -f          # live output, also in output/panel_app.log
+```
+
+It starts the panel only when a screen is connected at login, so without the screen the VNC desktop stays
+usable; after plugging the screen in, reboot or `systemctl --user start robot_panel`. Over SSH, `systemctl
+--user` needs `export XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
 
 ## What was dropped from the old notes
 

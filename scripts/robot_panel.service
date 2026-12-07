@@ -1,0 +1,19 @@
+# Touch panel, a systemd USER service of the desktop user: it starts with the desktop session, whose X server
+# the panel needs, and its process may power the Jetson off without sudo (polkit allows the active session's
+# user). Installed by scripts/install_panel_service.sh. Restarted if it crashes; a separate process from the
+# main app, so it keeps running when the main app dies.
+#   systemctl --user status robot_panel        (restart / stop / start)
+#   journalctl --user -u robot_panel -f
+
+[Unit]
+Description=Robot touch panel
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/bin/bash /home/jetson/GIT/voice_robot_interaction/scripts/start_panel.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
