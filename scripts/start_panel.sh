@@ -7,7 +7,7 @@
 # cover it. In that case it exits 0, so systemd does not restart it. After plugging the screen in, reboot or
 # run: systemctl --user start robot_panel
 #
-# The output goes to the journal (journalctl --user -u robot_panel) and to output/panel_app.log (the previous
+# The output goes to the journal (journalctl --user-unit robot_panel) and to output/panel_app.log (the previous
 # run's log is kept as panel_app.log.1).
 
 REPO=/home/jetson/GIT/voice_robot_interaction

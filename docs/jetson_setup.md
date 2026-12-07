@@ -196,7 +196,7 @@ once, as the `jetson` user (no sudo):
 ```bash
 bash ~/GIT/voice_robot_interaction/scripts/install_panel_service.sh
 systemctl --user status robot_panel          # restart / stop / start
-journalctl --user -u robot_panel -f          # live output, also in output/panel_app.log
+journalctl --user-unit robot_panel -f        # live output, also in output/panel_app.log
 ```
 
 It starts the panel only when a screen is connected at login, so without the screen the VNC desktop stays

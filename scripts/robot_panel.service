@@ -3,7 +3,7 @@
 # user). Installed by scripts/install_panel_service.sh. Restarted if it crashes; a separate process from the
 # main app, so it keeps running when the main app dies.
 #   systemctl --user status robot_panel        (restart / stop / start)
-#   journalctl --user -u robot_panel -f
+#   journalctl --user-unit robot_panel -f   (not --user -u: this Jetson keeps no per-user journal)
 
 [Unit]
 Description=Robot touch panel
