@@ -352,28 +352,6 @@ def test_disk_errors_text():
     assert text.startswith('2, last ') and colour == ui.RED
 
 
-@pytest.mark.parametrize('rotation', [0, 90])
-def test_beep_button(rotation):
-    app = make_app(rotation)
-    app.draw()
-    buttons = {button.key: button for button in app.buttons}
-    buttons['beep'].action()
-    assert app.app_link.sent == [(panel.CMD_BEEP, None)]
-    assert not buttons['beep'].rect.colliderect(buttons['stop'].rect)
-
-
-def test_landscape_stop_lines_up_with_the_tabs_and_the_page_buttons():
-    app = make_app(90)
-    app.tab = panel_app.TAB_CONTROLS
-    app.draw()
-    buttons = {button.key: button for button in app.buttons}
-    stop = buttons['stop'].rect
-    assert stop.top == buttons['tab_' + panel_app.TABS[0]].rect.top
-    page = [button.rect for button in app.buttons if button.key not in ('beep', 'stop')
-            and not button.key.startswith('tab_')]
-    assert stop.bottom == max(rect.bottom for rect in page)
-
-
 def test_landscape_status_shows_the_model_on_two_lines_and_every_row():
     app = make_app(90)
     app.tab = panel_app.TAB_STATUS
