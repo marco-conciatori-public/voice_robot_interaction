@@ -233,11 +233,11 @@ def test_power_off_notice_shuts_the_jetson_down_after_the_delay(shutdown_jetson_
     app = make_app(0)
     app.p['shutdown_jetson_too'] = shutdown_jetson_too
     app.handle_power_off()
-    assert app.jetson_shutdown_at is None and app.toast is None  # nothing announced yet
+    assert app.jetson_shutdown_at is None and app.popup is None  # nothing announced yet
     app.on_power_off({'reason': panel.POWER_OFF_REASON_BUTTONS})
     app.handle_power_off()
     assert (app.jetson_shutdown_at is not None) == shutdown_jetson_too
-    assert app.toast is not None and 'shutting down' in app.toast[0].lower()
+    assert app.popup is not None and 'shutting down' in app.popup[0].lower()
     assert app.power_off_notice is None  # handled once
 
 
@@ -376,3 +376,69 @@ def test_split_in_two():
     font = pygame.font.Font(None, 30)
     assert ui.split_in_two(font, 'yolov8s_640x480_bernoulli2_nv12') == ['yolov8s_640x480_', 'bernoulli2_nv12']
     assert ui.split_in_two(font, 'person') == ['person']
+
+
+def press(app, key):
+    """Tap the button with this key, as handle_events does."""
+    button = next(button for button in app.buttons if button.key == key)
+    app.action_key = button.key
+    try:
+        button.action()
+    finally:
+        app.action_key = None
+
+
+def test_success_flashes_the_button_and_failure_shows_a_popup():
+    app = make_app(90)
+    app.tab = panel_app.TAB_CONTROLS
+    app.draw()
+    press(app, 'speed_up')
+    press(app, 'lidar')
+    (speed_id, lidar_id) = [index + 1 for index in range(len(app.app_link.sent))]
+    app.app_link.pop_results = lambda: [
+        {'id': speed_id, 'command': panel.CMD_SPEED_UP, 'ok': True, 'error': None},
+        {'id': lidar_id, 'command': panel.CMD_TOGGLE_LIDAR, 'ok': False, 'error': 'RuntimeError: no lidar'}]
+    app.handle_results()
+    assert list(app.flash) == ['speed_up']  # only the button that succeeded
+    assert app.popup is not None and 'Lidar failed' in app.popup[0] and app.popup[1] == ui.RED
+    app.draw()
+    buttons = {button.key: button for button in app.buttons}
+    assert buttons['speed_up'].colour == ui.GREEN
+    # the popup takes the tap over the buttons under it, never over STOP, and a tap closes it
+    popup = buttons['popup']
+    assert app.buttons[0] is popup and not popup.rect.colliderect(buttons['stop'].rect)
+    press(app, 'popup')
+    assert app.popup is None
+
+
+@pytest.mark.parametrize('rotation', [0, 90])
+def test_page_and_stop_use_the_whole_height(rotation):
+    app = make_app(rotation)
+    app.tab = panel_app.TAB_CONTROLS
+    app.draw()
+    areas = app.layout()
+    width, height = app.logical
+    margin = areas['top'].top if rotation == 0 else areas['nav'].top
+    bottom = height - margin
+    assert areas['stop'].bottom == bottom
+    if rotation == 90:
+        assert areas['content'].bottom == areas['nav'].bottom == bottom
+        page = [button.rect for button in app.buttons if button.key != 'stop' and not button.key.startswith('tab_')]
+        assert max(rect.bottom for rect in page) == areas['stop'].bottom
+
+
+def test_landscape_link_alert_is_shown():
+    app = make_app(90, connected=False)
+    drawn = []
+    original = panel_app.ui.draw_text
+
+    def spy(surface, font, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(surface, font, text, *args, **kwargs)
+
+    panel_app.ui.draw_text = spy
+    try:
+        app.draw()
+    finally:
+        panel_app.ui.draw_text = original
+    assert 'RDK X3 unreachable' in drawn

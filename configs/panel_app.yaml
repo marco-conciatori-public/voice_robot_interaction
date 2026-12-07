@@ -24,9 +24,10 @@ px_per_mm: 11.6
 font_mm: 3.2
 small_font_mm: 2.7
 big_font_mm: 6.0
-row_mm: 4.0            # one row of text on the Status and Threads pages (landscape Status: 13 rows must fit)
+row_mm: 4.1            # one row of text on the Status and Threads pages
 
-toast_duration: 3.0    # seconds the result of a command stays visible
+popup_duration: 4.0    # seconds a failure or notice stays over the page (a tap closes it sooner)
+flash_duration: 0.5    # seconds a button stays green when its command succeeded
 confirm_timeout: 4.0   # seconds for the second tap on restart / reboot / shutdown
 log_lines: 40          # main app journal lines on the System page
 

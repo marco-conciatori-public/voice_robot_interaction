@@ -209,8 +209,10 @@ class PanelApp:
         self.pressed_key = None
         self.confirm_key = None
         self.confirm_deadline = 0.0
-        self.toast = None  # (text, colour, until)
-        self.pending = {}  # (link name, command id) -> command name
+        self.popup = None  # (text, colour, until): failures and notices, over the middle of the page
+        self.flash = {}  # button key -> until: the button turns green when its command succeeded
+        self.action_key = None  # key of the button whose action is running
+        self.pending = {}  # (link name, command id) -> (command name, key of the button that sent it)
         self.log_lines = []
         self.log_requested = False
         self.jetson_shutdown_at = None
@@ -220,33 +222,33 @@ class PanelApp:
     def send(self, link, name: str, args: dict = None) -> None:
         command_id = link.send(name, args)
         if command_id is None:
-            self.show_toast(f'{COMMAND_LABELS.get(name, name)}: not connected', ui.RED)
+            self.show_popup(f'{COMMAND_LABELS.get(name, name)}: not connected', ui.RED)
             return
-        self.pending[(link.name, command_id)] = name
+        self.pending[(link.name, command_id)] = (name, self.action_key)
 
-    def show_toast(self, text: str, colour) -> None:
-        self.toast = (text, colour, time.monotonic() + self.p['toast_duration'])
+    def show_popup(self, text: str, colour) -> None:
+        self.popup = (text, colour, time.monotonic() + self.p['popup_duration'])
 
     def handle_results(self) -> None:
         for link in (self.app_link, self.sup_link):
             for result in link.pop_results():
-                name = self.pending.pop((link.name, result.get('id')), result.get('command'))
+                name, key = self.pending.pop((link.name, result.get('id')), (result.get('command'), None))
                 label = COMMAND_LABELS.get(name, name)
                 if name == panel.SUP_CMD_GET_LOG:
                     if result.get('ok'):
                         self.log_lines = (result.get('data') or {}).get('lines') or []
                     else:
-                        self.show_toast(f'Log: {result.get("error")}', ui.RED)
+                        self.show_popup(f'Log: {result.get("error")}', ui.RED)
                     continue
                 if not result.get('ok'):
-                    self.show_toast(f'{label} failed: {result.get("error")}', ui.RED)
+                    self.show_popup(f'{label} failed: {result.get("error")}', ui.RED)
                     continue
                 if name == panel.SUP_CMD_SHUTDOWN:
                     continue  # the supervisor's MSG_POWER_OFF, just before this result, says it (handle_power_off)
                 if name == panel.SUP_CMD_REBOOT:
-                    self.show_toast(f'{label}: started', ui.YELLOW)
-                else:
-                    self.show_toast(f'{label}: done', ui.GREEN)
+                    self.show_popup(f'{label}: started', ui.YELLOW)
+                elif key is not None:
+                    self.flash[key] = time.monotonic() + self.p['flash_duration']
 
     def confirmed(self, key: str) -> bool:
         """First tap arms the button, a second tap within confirm_timeout confirms it."""
@@ -280,10 +282,10 @@ class PanelApp:
         if self.p['shutdown_jetson_too']:
             if self.jetson_shutdown_at is None:
                 self.jetson_shutdown_at = time.monotonic() + self.p['jetson_shutdown_delay']
-            self.show_toast(f'Shutting down: RDK X3 now, Jetson in {self.p["jetson_shutdown_delay"]:.0f} s',
+            self.show_popup(f'Shutting down: RDK X3 now, Jetson in {self.p["jetson_shutdown_delay"]:.0f} s',
                             ui.YELLOW)
         else:
-            self.show_toast('RDK X3 shutting down', ui.YELLOW)
+            self.show_popup('RDK X3 shutting down', ui.YELLOW)
 
     def shutdown_jetson_if_due(self) -> None:
         if self.jetson_shutdown_at is None or time.monotonic() < self.jetson_shutdown_at:
@@ -294,7 +296,7 @@ class PanelApp:
             subprocess.Popen(command)
         except Exception as e:
             print_exception(exception=e, message='Jetson shutdown failed')
-            self.show_toast(f'Jetson shutdown failed: {e}', ui.RED)
+            self.show_popup(f'Jetson shutdown failed: {e}', ui.RED)
 
     # ------------------------------------------------------------------ input
 
@@ -319,10 +321,13 @@ class PanelApp:
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 button = self.button_at(event.pos)
                 if button is not None and button.key == self.pressed_key:
+                    self.action_key = button.key
                     try:
                         button.action()
                     except Exception as e:
                         print_exception(exception=e, message=f'Panel button "{button.key}" failed')
+                    finally:
+                        self.action_key = None
                 self.pressed_key = None
         return True
 
@@ -337,21 +342,20 @@ class PanelApp:
         width, height = self.logical
         margin, gap = mm(1.5), mm(1.2)
         if self.landscape:
-            # three columns: links, battery and tabs on the left, STOP on the right, the page in between
+            # three columns, all the screen's height: links, battery and tabs on the left, STOP on the right,
+            # the page in between
             side = mm(14)
             nav = pygame.Rect(margin, margin, side, height - 2 * margin)
             stop = pygame.Rect(width - margin - side, margin, side, height - 2 * margin)
             left = nav.right + gap
-            toast = pygame.Rect(left, height - margin - mm(5), stop.left - gap - left, mm(5))
-            content = pygame.Rect(left, margin, toast.width, toast.top - gap - margin)
-            return {'nav': nav, 'content': content, 'toast': toast, 'stop': stop, 'gap': gap}
+            content = pygame.Rect(left, margin, stop.left - gap - left, height - 2 * margin)
+            return {'nav': nav, 'content': content, 'stop': stop, 'gap': gap}
         # portrait: links and battery, tabs, the page, STOP across the bottom
         top = pygame.Rect(margin, margin, width - 2 * margin, mm(8))
         stop = pygame.Rect(margin, height - margin - mm(14), width - 2 * margin, mm(14))
         tabs = pygame.Rect(margin, top.bottom + gap, top.width, mm(9))
-        toast = pygame.Rect(margin, stop.top - gap - mm(5), top.width, mm(5))
-        content = pygame.Rect(margin, tabs.bottom + gap, top.width, toast.top - gap - tabs.bottom - gap)
-        return {'top': top, 'tabs': tabs, 'content': content, 'toast': toast, 'stop': stop, 'gap': gap}
+        content = pygame.Rect(margin, tabs.bottom + gap, top.width, stop.top - gap - tabs.bottom - gap)
+        return {'top': top, 'tabs': tabs, 'content': content, 'stop': stop, 'gap': gap}
 
     # ------------------------------------------------------------------ drawing
 
@@ -368,15 +372,21 @@ class PanelApp:
         page = {TAB_STATUS: self.draw_status, TAB_CONTROLS: self.draw_controls,
                 TAB_THREADS: self.draw_threads, TAB_SYSTEM: self.draw_system}[self.tab]
         page(areas['content'], areas['gap'])
-        self.draw_toast(areas['toast'])
         connected = self.app_link.state() != links.STATE_DOWN
         self.buttons.append(ui.Button('stop', areas['stop'], 'STOP', sublabel=None if connected else 'no main app',
                                       action=lambda: self.send(self.app_link, panel.CMD_STOP),
                                       colour=ui.STOP_RED, enabled=connected))
         radius = mm(1.2)
+        now = time.monotonic()
+        self.flash = {key: until for key, until in self.flash.items() if until > now}
         for button in self.buttons:
+            if button.key in self.flash:
+                button.colour = ui.GREEN
             font = self.big_font if button.key == 'stop' else self.font
             button.draw(self.surface, font, self.small_font, button.key == self.pressed_key, radius)
+        if self.landscape:
+            self.draw_link_alert(areas['content'])
+        self.draw_popup(areas['content'], radius)
         image = ui.present(self.surface, self.rotation)
         if self.window_scale != 1:
             image = pygame.transform.smoothscale(image, self.window.get_size())
@@ -448,17 +458,42 @@ class PanelApp:
     def request_log(self) -> None:
         self.send(self.sup_link, panel.SUP_CMD_GET_LOG, {'lines': self.p['log_lines']})
 
-    def draw_toast(self, area) -> None:
-        if self.toast is not None and time.monotonic() > self.toast[2]:
-            self.toast = None
-        if self.toast is not None:
-            text, colour, _ = self.toast
-        elif self.landscape and self.link_alert():
-            # landscape has no top bar: the link alert lives here when no command result is shown
-            text, colour = self.link_alert()
-        else:
+    def draw_link_alert(self, area) -> None:
+        """Landscape has no top bar: why the link pills are red goes in a strip over the bottom of the page. It
+        hides only values and buttons that are unknown or disabled anyway while a link is down."""
+        alert = self.link_alert()
+        if alert is None:
             return
-        ui.draw_text(self.surface, self.font, text, colour, (area.left, area.centery), max_width=area.width)
+        mm = self.geometry.mm
+        strip = pygame.Rect(area.left, area.bottom - mm(6), area.width, mm(6))
+        pygame.draw.rect(self.surface, ui.BACKGROUND, strip)
+        ui.draw_text(self.surface, self.font, alert[0], alert[1], (strip.left, strip.centery), max_width=strip.width)
+
+    def draw_popup(self, area, radius: int) -> None:
+        """A failure or a notice, over the middle of the page (never over STOP), for popup_duration seconds.
+        Tapping it closes it, and the tap does not reach the button under it."""
+        if self.popup is not None and time.monotonic() > self.popup[2]:
+            self.popup = None
+        if self.popup is None:
+            return
+        mm = self.geometry.mm
+        text, colour, _ = self.popup
+        padding = mm(3)
+        width = area.width - 2 * mm(6)
+        lines = ui.wrap_text(self.font, text, width - 2 * padding, max_lines=3)
+        line_height = self.font.get_linesize()
+        rect = pygame.Rect(0, 0, width, len(lines) * line_height + 2 * padding)
+        rect.center = area.center
+        pygame.draw.rect(self.surface, ui.PANEL, rect, border_radius=radius)
+        pygame.draw.rect(self.surface, colour, rect, width=max(2, mm(0.6)), border_radius=radius)
+        for index, line in enumerate(lines):
+            ui.draw_text(self.surface, self.font, line, ui.TEXT,
+                         (rect.centerx, rect.top + padding + line_height * index + line_height // 2), 'centre')
+        # first in the list, so it takes the tap; not drawn as a button
+        self.buttons.insert(0, ui.Button('popup', rect, '', action=self.close_popup))
+
+    def close_popup(self) -> None:
+        self.popup = None
 
     def draw_value(self, text, colour, position: tuple, max_width: int, align: str = 'left') -> None:
         """A value in the normal font, or in the small one when it does not fit, cut only as a last resort."""
