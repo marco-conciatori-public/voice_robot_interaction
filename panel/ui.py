@@ -97,6 +97,20 @@ def wrap_text(font, text: str, max_width: int, max_lines: int = 2) -> list:
     return lines
 
 
+def split_in_two(font, text: str) -> list:
+    """text on two lines of about the same width, broken after a space or '_'
+    ('yolov8s_640x480_bernoulli2_nv12' -> ['yolov8s_640x480_', 'bernoulli2_nv12']); one line if it cannot break."""
+    text = str(text)
+    best = None
+    for index, character in enumerate(text[:-1]):
+        if character in ' _':
+            lines = [text[:index + 1].rstrip(), text[index + 1:].lstrip()]
+            widest = max(font.size(line)[0] for line in lines)
+            if best is None or widest < best[0]:
+                best = (widest, lines)
+    return [text] if best is None else best[1]
+
+
 def draw_text(surface, font, text: str, colour, position: tuple, align: str = 'left', max_width: int = None):
     """Draw one line of text. position is the left / centre / right point of the line's vertical middle."""
     text = str(text)

@@ -140,7 +140,7 @@ def test_link_passes_other_messages_to_on_message():
 ROBOT_STATUS = {
     'seq': 1, 'time': 0, 'uptime': 100,
     'robot': {'mode': 'user_controlled', 'sub_mode': 'wheels', 'modes': [], 'target': 'person', 'targets': [],
-              'vision_model': 'yolo11s_640_480_edgetpu.tflite', 'vision_models': [], 'speed_coefficient': 0.8,
+              'vision_model': 'yolov8s_640x480_bernoulli2_nv12.bin', 'vision_models': [], 'speed_coefficient': 0.8,
               'battery_voltage': 7.5, 'connected_controllers': 1, 'ros2_vr': 'inactive',
               'lidar_listener': 'processing', 'hotspot': 'inactive', 'headlight_on': True,
               'internal_light_effect': 0, 'voice_session_active': False, 'voice_session_source': None,
@@ -350,3 +350,51 @@ def test_disk_errors_text():
     assert panel_app.disk_errors_text({'count': 0, 'last_error_time': None}) == ('0', ui.GREEN)
     text, colour = panel_app.disk_errors_text({'count': 2, 'last_error_time': 1796163258})
     assert text.startswith('2, last ') and colour == ui.RED
+
+
+@pytest.mark.parametrize('rotation', [0, 90])
+def test_beep_button(rotation):
+    app = make_app(rotation)
+    app.draw()
+    buttons = {button.key: button for button in app.buttons}
+    buttons['beep'].action()
+    assert app.app_link.sent == [(panel.CMD_BEEP, None)]
+    assert not buttons['beep'].rect.colliderect(buttons['stop'].rect)
+
+
+def test_landscape_stop_lines_up_with_the_tabs_and_the_page_buttons():
+    app = make_app(90)
+    app.tab = panel_app.TAB_CONTROLS
+    app.draw()
+    buttons = {button.key: button for button in app.buttons}
+    stop = buttons['stop'].rect
+    assert stop.top == buttons['tab_' + panel_app.TABS[0]].rect.top
+    page = [button.rect for button in app.buttons if button.key not in ('beep', 'stop')
+            and not button.key.startswith('tab_')]
+    assert stop.bottom == max(rect.bottom for rect in page)
+
+
+def test_landscape_status_shows_the_model_on_two_lines_and_every_row():
+    app = make_app(90)
+    app.tab = panel_app.TAB_STATUS
+    drawn = []
+    original = panel_app.ui.draw_text
+
+    def spy(surface, font, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(surface, font, text, *args, **kwargs)
+
+    panel_app.ui.draw_text = spy
+    try:
+        app.draw()
+    finally:
+        panel_app.ui.draw_text = original
+    assert 'yolov8s_640x480_' in drawn and 'bernoulli2_nv12' in drawn
+    assert 'Controllers' in drawn and 'Link' in drawn  # the extra line pushes no row off the page
+
+
+def test_split_in_two():
+    pygame.font.init()
+    font = pygame.font.Font(None, 30)
+    assert ui.split_in_two(font, 'yolov8s_640x480_bernoulli2_nv12') == ['yolov8s_640x480_', 'bernoulli2_nv12']
+    assert ui.split_in_two(font, 'person') == ['person']

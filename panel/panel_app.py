@@ -45,6 +45,9 @@ TABS = (TAB_STATUS, TAB_CONTROLS, TAB_THREADS, TAB_SYSTEM)
 
 UNKNOWN = '--'
 
+# landscape: rows of 5 mm above the tabs in the left column (the two link pills and the battery)
+NAV_HEADER_ROWS = 3
+
 # shown in the result line after a command
 COMMAND_LABELS = {
     panel.CMD_STOP: 'STOP',
@@ -62,6 +65,7 @@ COMMAND_LABELS = {
     panel.CMD_TOGGLE_LIDAR: 'Lidar',
     panel.CMD_TOGGLE_HOTSPOT: 'Hotspot',
     panel.CMD_TOGGLE_ROS2: 'ROS2',
+    panel.CMD_BEEP: 'Beep',
     panel.SUP_CMD_RESTART_MAIN_APP: 'Restart main app',
     panel.SUP_CMD_GET_LOG: 'Log',
     panel.SUP_CMD_REBOOT: 'Reboot RDK X3',
@@ -337,21 +341,28 @@ class PanelApp:
         width, height = self.logical
         margin, gap = mm(1.5), mm(1.2)
         if self.landscape:
-            # three columns: links, battery and tabs on the left, STOP on the right, the page in between
+            # three columns: links, battery and tabs on the left, Beep and STOP on the right, the page in between,
+            # the command result line under the page and STOP
             side = mm(14)
             nav = pygame.Rect(margin, margin, side, height - 2 * margin)
-            stop = pygame.Rect(width - margin - side, margin, side, height - 2 * margin)
             left = nav.right + gap
-            toast = pygame.Rect(left, height - margin - mm(5), stop.left - gap - left, mm(5))
-            content = pygame.Rect(left, margin, toast.width, toast.top - gap - margin)
-            return {'nav': nav, 'content': content, 'toast': toast, 'stop': stop, 'gap': gap}
-        # portrait: links and battery, tabs, the page, STOP across the bottom
+            toast = pygame.Rect(left, height - margin - mm(5), width - margin - left, mm(5))
+            right = width - margin - side
+            content = pygame.Rect(left, margin, right - gap - left, toast.top - gap - margin)
+            # Beep as tall as the pills and battery on the left (NAV_HEADER_ROWS), so STOP starts level with
+            # the first tab, and STOP ends level with the page's buttons
+            beep = pygame.Rect(right, margin, side, NAV_HEADER_ROWS * mm(5) + (NAV_HEADER_ROWS - 1) * gap)
+            stop = pygame.Rect(right, beep.bottom + gap, side, content.bottom - beep.bottom - gap)
+            return {'nav': nav, 'content': content, 'toast': toast, 'beep': beep, 'stop': stop, 'gap': gap}
+        # portrait: links and battery, tabs, the page, Beep and STOP across the bottom
         top = pygame.Rect(margin, margin, width - 2 * margin, mm(8))
-        stop = pygame.Rect(margin, height - margin - mm(14), width - 2 * margin, mm(14))
+        beep = pygame.Rect(margin, height - margin - mm(14), mm(16), mm(14))
+        stop = pygame.Rect(beep.right + gap, beep.top, width - margin - beep.right - gap, beep.height)
         tabs = pygame.Rect(margin, top.bottom + gap, top.width, mm(9))
         toast = pygame.Rect(margin, stop.top - gap - mm(5), top.width, mm(5))
         content = pygame.Rect(margin, tabs.bottom + gap, top.width, toast.top - gap - tabs.bottom - gap)
-        return {'top': top, 'tabs': tabs, 'content': content, 'toast': toast, 'stop': stop, 'gap': gap}
+        return {'top': top, 'tabs': tabs, 'content': content, 'toast': toast, 'beep': beep, 'stop': stop,
+                'gap': gap}
 
     # ------------------------------------------------------------------ drawing
 
@@ -370,6 +381,8 @@ class PanelApp:
         page(areas['content'], areas['gap'])
         self.draw_toast(areas['toast'])
         connected = self.app_link.state() != links.STATE_DOWN
+        self.buttons.append(ui.Button('beep', areas['beep'], 'Beep',
+                                      action=lambda: self.send(self.app_link, panel.CMD_BEEP), enabled=connected))
         self.buttons.append(ui.Button('stop', areas['stop'], 'STOP', sublabel=None if connected else 'no main app',
                                       action=lambda: self.send(self.app_link, panel.CMD_STOP),
                                       colour=ui.STOP_RED, enabled=connected))
@@ -422,6 +435,7 @@ class PanelApp:
 
     def draw_nav(self, area, gap) -> None:
         """Landscape left column: the two link pills, the battery, then the tabs one under the other."""
+        # NAV_HEADER_ROWS rows of mm(5) above the tabs: the two pills and the battery
         mm = self.geometry.mm
         y = area.top
         for text, link in (('APP', self.app_link), ('RDK X3', self.sup_link)):
@@ -467,15 +481,20 @@ class PanelApp:
 
     def draw_row_columns(self, area, columns: list, row_height: int, column_gap: int) -> None:
         """Draw label / value rows in the given columns. A row is ('header', text), ('spacer',) or
-        (label, value[, colour]). Each column gets the width its labels and values need; when they do not all
-        fit, the values shrink (small font, then cut). Rows below the area are not drawn."""
+        (label, value[, colour]); a value given as a list of lines takes one row per line. Each column gets the
+        width its labels and values need; when they do not all fit, the values shrink (small font, then cut).
+        Rows below the area are not drawn."""
         mm = self.geometry.mm
+
+        def lines(value):
+            return [str(line) for line in value] if isinstance(value, (list, tuple)) else [str(value)]
+
         label_widths, natural = [], []
         for rows in columns:
             pairs = [row for row in rows if len(row) > 1 and row[0] != 'header']
             headers = [self.font.size(row[1])[0] for row in rows if row[0] == 'header']
             label_width = max([self.small_font.size(row[0])[0] for row in pairs] or [0]) + mm(1.5)
-            value_width = max([self.font.size(str(row[1]))[0] for row in pairs] or [0])
+            value_width = max([self.font.size(line)[0] for row in pairs for line in lines(row[1])] or [0])
             label_widths.append(label_width)
             natural.append(max([label_width + value_width] + headers))
         available = area.width - column_gap * (len(columns) - 1)
@@ -487,8 +506,13 @@ class PanelApp:
         per_column = max(1, area.height // row_height)
         x = area.left
         for rows, width, label_width in zip(columns, widths, label_widths):
-            for line, row in enumerate(rows[:per_column]):
+            line = 0
+            for row in rows:
+                row_lines = lines(row[1]) if len(row) > 1 and row[0] != 'header' else [None]
+                if line + len(row_lines) > per_column:
+                    break
                 y = area.top + line * row_height + row_height // 2
+                line += len(row_lines)
                 if row[0] == 'spacer':
                     continue
                 if row[0] == 'header':
@@ -497,7 +521,8 @@ class PanelApp:
                 colour = row[2] if len(row) > 2 else ui.TEXT
                 ui.draw_text(self.surface, self.small_font, row[0], ui.TEXT_DIM, (x, y),
                              max_width=label_width - mm(1))
-                self.draw_value(row[1], colour, (x + label_width, y), width - label_width)
+                for index, text in enumerate(row_lines):
+                    self.draw_value(text, colour, (x + label_width, y + index * row_height), width - label_width)
             x += width + column_gap
 
     # ------------------------------------------------------------------ pages
@@ -569,7 +594,8 @@ class PanelApp:
                 ('Sub-mode', value('sub_mode')),
                 ('Target', value('target')),
                 ('Speed', value('speed_coefficient')),
-                ('Model', model_name(get(robot, 'vision_model'))),
+                # on two lines, so the long model name does not make the whole column wide
+                ('Model', ui.split_in_two(self.font, model_name(get(robot, 'vision_model')))),
                 ('ROS2 / VR', on_off(get(robot, 'ros2_vr'))),
                 ('Lidar', on_off(get(robot, 'lidar_listener'))),
                 ('Hotspot', on_off(get(robot, 'hotspot'))),
