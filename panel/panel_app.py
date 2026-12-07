@@ -3,7 +3,7 @@ Touch panel of the robot (yahboom_rdk_x3_robot docs/touch_panel_plan.md, step 5)
 
 Shows the robot and system state and offers settings, toggles and recovery actions, with a STOP button that is
 always visible. It never touches robot hardware: every action is a command to one of the two servers on the
-RDK X3 (the main app's panel endpoint and the supervisor, see panel/links.py and robot_link/panel.py).
+RDK X3 (the main app's panel endpoint and the supervisor, see robot_link/status_link.py and robot_link/panel.py).
 
 Pages: Status, Controls, Threads (main-app thread health), System (log, restart, reboot, shutdown).
 Dangerous actions need a second tap within confirm_timeout seconds.
@@ -28,7 +28,7 @@ from robot_link import panel  # noqa: E402
 from robot_link import config  # noqa: E402
 from robot_link.common import print_exception, root_disk_errors  # noqa: E402
 from panel import ui  # noqa: E402
-from panel import links  # noqa: E402
+from robot_link import status_link  # noqa: E402
 
 try:
     import psutil
@@ -193,11 +193,11 @@ class PanelApp:
         host = parameters['rdk_x3_host']
         common = {'retry_interval': parameters['retry_interval'], 'connect_timeout': parameters['connect_timeout'],
                   'verbose': self.verbose}
-        self.app_link = links.Link('main_app', host, parameters['panel_port'], panel.MSG_STATUS,
+        self.app_link = status_link.Link('main_app', host, parameters['panel_port'], panel.MSG_STATUS,
                                    panel.HEARTBEAT_TIMEOUT, **common)
         # set by the supervisor link's thread when the RDK X3 shuts the robot down, read by the UI loop
         self.power_off_notice = None
-        self.sup_link = links.Link('supervisor', host, parameters['supervisor_port'], panel.MSG_SYSTEM_STATUS,
+        self.sup_link = status_link.Link('supervisor', host, parameters['supervisor_port'], panel.MSG_SYSTEM_STATUS,
                                    panel.SUPERVISOR_HEARTBEAT_TIMEOUT,
                                    on_message={panel.MSG_POWER_OFF: self.on_power_off}, **common)
         self.app_link.start()
@@ -372,7 +372,7 @@ class PanelApp:
         page = {TAB_STATUS: self.draw_status, TAB_CONTROLS: self.draw_controls,
                 TAB_THREADS: self.draw_threads, TAB_SYSTEM: self.draw_system}[self.tab]
         page(areas['content'], areas['gap'])
-        connected = self.app_link.state() != links.STATE_DOWN
+        connected = self.app_link.state() != status_link.STATE_DOWN
         self.buttons.append(ui.Button('stop', areas['stop'], 'STOP', sublabel=None if connected else 'no main app',
                                       action=lambda: self.send(self.app_link, panel.CMD_STOP),
                                       colour=ui.STOP_RED, enabled=connected))
@@ -395,7 +395,7 @@ class PanelApp:
 
     def draw_pill(self, x: int, centre_y: int, text: str, state: str, width: int = None) -> int:
         mm = self.geometry.mm
-        colour = {links.STATE_OK: ui.GREEN, links.STATE_STALE: ui.YELLOW}.get(state, ui.RED)
+        colour = {status_link.STATE_OK: ui.GREEN, status_link.STATE_STALE: ui.YELLOW}.get(state, ui.RED)
         width = width or self.small_font.size(text)[0] + mm(3)
         rect = pygame.Rect(x, centre_y - mm(2.5), width, mm(5))
         pygame.draw.rect(self.surface, colour, rect, border_radius=mm(2.5))
@@ -405,9 +405,9 @@ class PanelApp:
     def link_alert(self):
         """(text, colour) explaining red link pills, or None."""
         app_state, sup_state = self.app_link.state(), self.sup_link.state()
-        if app_state == links.STATE_DOWN and sup_state == links.STATE_DOWN:
+        if app_state == status_link.STATE_DOWN and sup_state == status_link.STATE_DOWN:
             return 'RDK X3 unreachable', ui.RED
-        if app_state != links.STATE_OK and sup_state == links.STATE_OK:
+        if app_state != status_link.STATE_OK and sup_state == status_link.STATE_OK:
             return 'main app down', ui.YELLOW
         return None
 
@@ -642,7 +642,7 @@ class PanelApp:
 
     def draw_controls(self, area, gap) -> None:
         robot = get(self.app_link.status(), 'robot')
-        connected = self.app_link.state() != links.STATE_DOWN
+        connected = self.app_link.state() != status_link.STATE_DOWN
 
         def command(name):
             return (lambda: self.send(self.app_link, name)) if connected else None
@@ -776,7 +776,7 @@ class PanelApp:
 
     def draw_system(self, area, gap) -> None:
         mm = self.geometry.mm
-        sup_ok = self.sup_link.state() != links.STATE_DOWN
+        sup_ok = self.sup_link.state() != status_link.STATE_DOWN
 
         def danger(key, label, name, args=None, sublabel=None):
             def action():

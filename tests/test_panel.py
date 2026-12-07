@@ -15,7 +15,8 @@ os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 pygame = pytest.importorskip('pygame')
 
 from robot_link import panel, protocol  # noqa: E402
-from panel import ui, links  # noqa: E402
+from robot_link import status_link  # noqa: E402
+from panel import ui  # noqa: E402
 from panel import panel_app  # noqa: E402
 
 
@@ -96,11 +97,11 @@ def wait_for(condition, timeout=3.0):
 
 def test_link_states_and_commands():
     server = FakeServer(panel.MSG_STATUS)
-    link = links.Link('test', '127.0.0.1', server.port, panel.MSG_STATUS, heartbeat_timeout=0.3,
+    link = status_link.Link('test', '127.0.0.1', server.port, panel.MSG_STATUS, heartbeat_timeout=0.3,
                       retry_interval=0.1)
-    assert link.state() == links.STATE_DOWN and link.send('stop') is None
+    assert link.state() == status_link.STATE_DOWN and link.send('stop') is None
     link.start()
-    assert wait_for(lambda: link.state() == links.STATE_OK)
+    assert wait_for(lambda: link.state() == status_link.STATE_OK)
     assert link.status()['seq'] >= 1
 
     command_id = link.send(panel.CMD_STOP)
@@ -110,27 +111,27 @@ def test_link_states_and_commands():
     assert link.pop_results()[0]['id'] == command_id
 
     server.sending = False  # connected but silent: the server hangs
-    assert wait_for(lambda: link.state() == links.STATE_STALE)
+    assert wait_for(lambda: link.state() == status_link.STATE_STALE)
     assert link.status() is None  # never a stale value
 
     # shutdown first: on Linux a plain close() does not end the connection while the fake server's receive
     # thread is still blocked reading from it, so the link would never see it go
     server.connection.shutdown(socket.SHUT_RDWR)
     server.connection.close()
-    assert wait_for(lambda: link.state() == links.STATE_DOWN)
+    assert wait_for(lambda: link.state() == status_link.STATE_DOWN)
 
 
 def test_link_passes_other_messages_to_on_message():
     server = FakeServer(panel.MSG_SYSTEM_STATUS)
     received = []
-    link = links.Link('test', '127.0.0.1', server.port, panel.MSG_SYSTEM_STATUS, heartbeat_timeout=0.3,
+    link = status_link.Link('test', '127.0.0.1', server.port, panel.MSG_SYSTEM_STATUS, heartbeat_timeout=0.3,
                       retry_interval=0.1, on_message={panel.MSG_POWER_OFF: received.append})
     link.start()
-    assert wait_for(lambda: link.state() == links.STATE_OK)
+    assert wait_for(lambda: link.state() == status_link.STATE_OK)
     protocol.send_command(server.connection, panel.MSG_POWER_OFF, {'reason': panel.POWER_OFF_REASON_BUTTONS})
     assert wait_for(lambda: received)
     assert received == [{'reason': panel.POWER_OFF_REASON_BUTTONS}]
-    assert link.state() == links.STATE_OK  # still connected, statuses still read
+    assert link.state() == status_link.STATE_OK  # still connected, statuses still read
     server.connection.shutdown(socket.SHUT_RDWR)
     server.connection.close()
 
@@ -169,7 +170,7 @@ class FakeLink:
         self.sent = []
 
     def state(self):
-        return links.STATE_OK if self._status else links.STATE_DOWN
+        return status_link.STATE_OK if self._status else status_link.STATE_DOWN
 
     def status(self):
         return self._status
@@ -186,12 +187,12 @@ def make_app(rotation, connected=True):
     parameters = panel_app.load_config(rotation=rotation, fullscreen=False, window_scale=1.0)
     app = panel_app.PanelApp.__new__(panel_app.PanelApp)
     # build it without starting the real network links
-    original = links.Link.start
-    links.Link.start = lambda self: None
+    original = status_link.Link.start
+    status_link.Link.start = lambda self: None
     try:
         app.__init__(parameters)
     finally:
-        links.Link.start = original
+        status_link.Link.start = original
     app.app_link = FakeLink('main_app', ROBOT_STATUS if connected else None)
     app.sup_link = FakeLink('supervisor', SYSTEM_STATUS if connected else None)
     app.log_lines = ['Nov 28 23:50:11 ubuntu bash[1]: Panel server listening on 192.168.10.11:65436'] * 50

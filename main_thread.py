@@ -7,7 +7,7 @@ import utils
 import global_constants as gc
 from robot_link import panel
 from robot_link import endpoints
-from panel.links import Link
+from robot_link.status_link import Link
 from sensors.camera.usb_camera import UsbCamera
 from hardware_interaction import HardwareInteraction
 from thread_shared_variables import SharedVariableManager
