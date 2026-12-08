@@ -1,5 +1,8 @@
-- when the gemini-2.5-flash model (for reasoning) daily calls are exhausted, switch automatically to gemini-2.0-flash.
-- when the gemini-2.5-flash model (for reasoning) daily calls are exhausted, stop the voice interaction entirely.
+- when the daily quota of the reasoning model (gemini-3.5-flash, configs/service_interface.yaml) is used up, switch
+automatically to another model with its own free-tier quota (the free tier counts requests per model).
+    - now the request is dropped and the reasoning_day_limit clip is played (rate_limit_guard.py); keep that for when
+    the fallback model is used up too.
+    - same idea for the TTS model (gemini-3.1-flash-tts-preview), if another TTS model is available.
 
 - add hardware for measuring the charge of the battery connected to the Jetson NANO (through the expansion board),
 since they have no ability to do so.
