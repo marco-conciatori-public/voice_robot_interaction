@@ -177,8 +177,11 @@ class PanelApp:
         self.geometry = ui.Geometry(parameters['px_per_mm'])
         mm = self.geometry.mm
 
-        pygame.init()
-        native = (int(self.screen_size[0] * self.window_scale), int(self.screen_size[1] * self.window_scale))
+        # only the modules the panel uses: pygame.init() would also open the mixer, which keeps a stream of silence
+        # playing and cost ~25% of a core in PulseAudio
+        pygame.display.init()
+        pygame.font.init()
+        native =(int(self.screen_size[0] * self.window_scale), int(self.screen_size[1] * self.window_scale))
         flags = pygame.FULLSCREEN if parameters['fullscreen'] else 0
         self.window = pygame.display.set_mode(native, flags)
         pygame.display.set_caption('Robot panel')
