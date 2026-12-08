@@ -89,7 +89,7 @@ def aim_camera(**kwargs) -> Optional[dict]:
             if detect_markers is None:
                 print('WARNING: this OpenCV build has no working cv2.aruco, so the mat cannot be found '
                       'in the picture and none of the aiming advice below is available. The live view '
-                      'still works. (cv2.aruco needs the contrib build.)')
+                      'still works. (cv2.aruco needs OpenCV 4.7 or later, or the contrib build.)')
 
         latest_frame = LatestFrame()
         if output == 'http':

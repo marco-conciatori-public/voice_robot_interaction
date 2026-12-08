@@ -114,8 +114,9 @@ jpeg_quality: 95
 
 # --- checks on each shot -------------------------------------------------------------------------
 # Locate the mat's ArUco markers right after the shutter, so a mat with a corner out of frame is
-# found now rather than after twenty photos. Needs cv2.aruco, which only ships with the contrib
-# build: if this OpenCV lacks it, the script says so once and carries on without the check.
+# found now rather than after twenty photos. Needs cv2.aruco, which is in the main opencv-python
+# package since 4.7 (older builds had it only in contrib): if this OpenCV lacks it, the script
+# says so once and carries on without the check.
 check_markers: true
 # Must match configs/mat_geometry.toml in the mtg_cube_draft repo, which is what the mat was
 # printed from. The ids are listed in the order they go round the mat, clockwise from the top left,

@@ -139,7 +139,8 @@ def capture_mat_photos(**kwargs) -> Path:
             if detect_markers is None:
                 print('WARNING: this OpenCV build has no working cv2.aruco, so the mat markers cannot be '
                       'checked. Photos are still usable, but frame them generously: a marker outside the '
-                      'frame will only show up on the PC. (cv2.aruco needs the contrib build.)')
+                      'frame will only show up on the PC. (cv2.aruco needs OpenCV 4.7 or later, or the '
+                      'contrib build.)')
 
         use_preview = decide_preview(parameters=parameters)
         run = {
@@ -400,7 +401,7 @@ def make_marker_detector(dictionary_name: str) -> Optional[Callable]:
     Two APIs have to be covered, and which one is present is a property of the board rather than of
     the code: OpenCV 4.7 replaced the module-level `detectMarkers` with an `ArucoDetector` object,
     and Ubuntu 20.04 still ships 4.2. Both are wrapped behind the same call so the caller never has
-    to care. cv2.aruco itself only exists in the contrib build, hence the None.
+    to care. Before 4.7 cv2.aruco only existed in the contrib build, hence the None.
     """
     aruco = getattr(cv2, 'aruco', None)
     if aruco is None:
