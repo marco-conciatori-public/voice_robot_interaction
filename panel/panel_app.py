@@ -1,5 +1,5 @@
 """
-Touch panel of the robot (yahboom_rdk_x3_robot docs/touch_panel_plan.md, step 5), run on the Jetson.
+Touch panel of the robot, run on the Jetson (endpoints on the RDK X3: yahboom_rdk_x3_robot panel_server.py and supervisor/).
 
 Shows the robot and system state and offers settings, toggles and recovery actions, with a STOP button that is
 always visible. It never touches robot hardware: every action is a command to one of the two servers on the
