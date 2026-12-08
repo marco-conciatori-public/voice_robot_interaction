@@ -203,6 +203,26 @@ It starts the panel only when a screen is connected at login, so without the scr
 usable; after plugging the screen in, reboot or `systemctl --user start robot_panel`. Over SSH, `systemctl
 --user` needs `export XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
 
+### Bare Openbox session instead of Unity
+
+The desktop that logs in is a bare Openbox session, not Unity: about 0.5 GB more of the RAM the GPU shares.
+Set it up once, as the `jetson` user (it asks for the sudo password once), then reboot:
+
+```bash
+bash ~/GIT/voice_robot_interaction/scripts/install_openbox_session.sh
+```
+
+It keeps gdm3 and the automatic login, and only changes the session. It adds
+`~/.config/autostart/robot_session_start.desktop` (`scripts/session_start.sh`), which does what Unity did
+for the robot: keeps the screen from blanking and starts `robot_panel` (Openbox does not start
+`graphical-session.target`). It also hides the tray applets (Wi-Fi, Bluetooth, printer, clipboard, input
+method) under Openbox, which has no tray. The other autostart entries (main program, resolution, VNC) run
+as before.
+
+Over VNC without the screen attached, the desktop is a plain background with the main program's terminal:
+right-click it for the Openbox menu (terminal), Alt+Tab switches windows, Wi-Fi is `nmcli` or
+`nm-connection-editor`. Back to Unity: see the top of the script.
+
 ## What was dropped from the old notes
 
 | Old step | Why it is gone |
