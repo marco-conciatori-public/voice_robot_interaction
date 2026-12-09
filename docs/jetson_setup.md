@@ -222,8 +222,9 @@ bash ~/GIT/voice_robot_interaction/scripts/install_openbox_session.sh
 
 It keeps gdm3 and the automatic login, and only changes the session. It adds
 `~/.config/autostart/robot_session_start.desktop` (`scripts/session_start.sh`), which does what Unity did
-for the robot: keeps the screen from blanking and starts `robot_panel` (Openbox does not start
-`graphical-session.target`). It also hides the tray applets (Wi-Fi, Bluetooth, printer, clipboard, input
+for the robot: keeps X from blanking the screen and starts `robot_panel` (Openbox does not start
+`graphical-session.target`). The panel switches the screen off itself, through DPMS, when the robot has been idle
+for `sleep_after` seconds (`configs/panel_app.yaml`), and on again at a touch or when the robot is used. It also hides the tray applets (Wi-Fi, Bluetooth, printer, clipboard, input
 method) under Openbox, which has no tray. The other autostart entries (resolution, VNC) run as before.
 
 Over VNC without the screen attached, the desktop is a plain background:
