@@ -12,6 +12,7 @@ import os
 import time
 import socket
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -22,7 +23,8 @@ from robot_link import panel, protocol, endpoints  # noqa: E402
 from panel import ui  # noqa: E402
 from panel import panel_app  # noqa: E402
 from panel import screen_modes  # noqa: E402
-from panel.eyes import EyesAnimator, EyeSprites, MOODS, draw_eyes  # noqa: E402
+from panel.eyes import (EyesAnimator, EyeSprites, MOODS, draw_eyes, eyes_dirty,  # noqa: E402
+                        _clip_convex, _clip_half_plane)
 from panel.frames import FrameClient  # noqa: E402
 from panel.mood import MoodTracker, speech_level  # noqa: E402
 from panel.screen_modes import ScreenModes, EYES, HUD, APP, SLEEP  # noqa: E402
@@ -91,11 +93,48 @@ def test_eyes_are_drawn_inside_their_rectangle_only():
     rect = pygame.Rect(100, 50, 400, 200)
     animator = EyesAnimator(seed=1)
     settle(animator, 'surprised')
-    dirty = draw_eyes(surface, rect, animator.drawn_look(), 1.0, ui.ACCENT, ui.FACE_BACKGROUND, EyeSprites())
-    assert rect.contains(dirty)
+    drawn = draw_eyes(surface, rect, animator.drawn_look(), 1.0, ui.ACCENT, ui.FACE_BACKGROUND, EyeSprites())
+    assert all(rect.contains(eye.clip(rect)) for eye in drawn['eyes'])
     assert colour_pixels(surface, ui.ACCENT, rect) > 200
     outside = [(x, y) for x in range(0, 600, 5) for y in range(0, 300, 5) if not rect.collidepoint(x, y)]
     assert all(tuple(surface.get_at(point))[:3] == ui.FACE_BACKGROUND for point in outside)
+
+
+def test_clipping_keeps_the_part_inside():
+    square = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    half = _clip_half_plane(square, 0, 1, -5)  # y >= 5
+    assert sorted(half) == sorted([(10, 5), (10, 10), (0, 10), (0, 5)])
+    inside = _clip_convex([(5, 5), (15, 5), (15, 15), (5, 15)], list(reversed(square)))
+    assert sorted(inside) == sorted([(5, 5), (10, 5), (10, 10), (5, 10)])
+    assert _clip_convex([(20, 20), (30, 20), (30, 30)], square) == []
+
+
+def two_frames(changes: dict, squash: float = 1.0):
+    """draw_eyes of the idle eyes, then of the same with changes."""
+    surface = pygame.Surface((800, 400))
+    rect = surface.get_rect()
+    sprites = EyeSprites()
+    animator = EyesAnimator(seed=1)
+    settle(animator, 'idle')
+    first = draw_eyes(surface, rect, animator.drawn_look(), 1.0, ui.ACCENT, ui.FACE_BACKGROUND, sprites)
+    second = draw_eyes(surface, rect, replace(animator.drawn_look(), **changes), squash, ui.ACCENT,
+                       ui.FACE_BACKGROUND, sprites)
+    return first, second, rect
+
+
+def test_a_glance_presents_only_the_pupils():
+    first, second, rect = two_frames({'pupil_x': 0.15})
+    dirty = eyes_dirty(first, second, rect)
+    assert len(dirty) == 2 and all(part.width * part.height < 0.05 * rect.width * rect.height for part in dirty)
+
+
+def test_a_blink_presents_the_eyes_and_a_new_size_everything():
+    first, second, rect = two_frames({}, squash=0.5)
+    dirty = eyes_dirty(first, second, rect)
+    assert len(dirty) == 2 and all(part.width * part.height < 0.4 * rect.width * rect.height for part in dirty)
+    first, second, rect = two_frames({'scale': 1.1})
+    assert eyes_dirty(first, second, rect) == [rect]
+    assert eyes_dirty(None, second, rect) == [rect]
 
 
 def test_closed_eyes_are_almost_dark():

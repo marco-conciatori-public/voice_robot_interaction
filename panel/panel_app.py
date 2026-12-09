@@ -38,7 +38,7 @@ from robot_link import config  # noqa: E402
 from robot_link.common import print_exception, root_disk_errors  # noqa: E402
 from panel import ui  # noqa: E402
 from panel import screen_modes  # noqa: E402
-from panel.eyes import EyesAnimator, EyeSprites, draw_eyes  # noqa: E402
+from panel.eyes import EyesAnimator, EyeSprites, draw_eyes, eyes_dirty  # noqa: E402
 from panel.frames import FrameClient  # noqa: E402
 from panel.hud import Hud, HudData, voice_bar_heights, draw_voice_bars  # noqa: E402
 from panel.mood import Mood, MoodTracker, TRACKING_MAX_AGE  # noqa: E402
@@ -260,7 +260,9 @@ class PanelApp:
         self.frame_surface = None  # the last arm camera frame, converted for fast blits
         self.frame_time = None
         self.drawn_key = None  # what the last frame showed: a frame equal to it is not drawn again
+        self.face_moving = True  # the last face frame changed something: the next one is likely to as well
         self.display_error_reported = False
+        self._face_rects = None
 
     # ------------------------------------------------------------------ commands
 
@@ -566,37 +568,54 @@ class PanelApp:
     def face_eyes_colour(self):
         return ui.GREY if self.mood.name == 'offline' else self.eyes_colour
 
+    def face_rects(self) -> dict:
+        """Where the face's parts go (fixed for the screen, so worked out once)."""
+        if self._face_rects is None:
+            mm = self.geometry.mm
+            area, stop = self.face_area()
+            inner = area.inflate(-2 * mm(2.5), -2 * mm(2))
+            caption_band, footer_band, bars_band = mm(4), mm(5), mm(8)
+            eyes = pygame.Rect(inner.left, inner.top + caption_band, inner.width,
+                               inner.height - caption_band - footer_band - bars_band)
+            bars = pygame.Rect(0, 0, inner.width * 6 // 10, bars_band - mm(2))
+            bars.midtop = (inner.centerx, eyes.bottom + mm(1))
+            self._face_rects = {'area': area, 'stop': stop, 'inner': inner, 'eyes': eyes, 'bars': bars,
+                                'caption': pygame.Rect(inner.left, inner.top, inner.width // 2 + mm(1), caption_band),
+                                'footer': pygame.Rect(inner.left, inner.bottom - footer_band, inner.width,
+                                                      footer_band)}
+        return self._face_rects
+
     def draw_face(self) -> None:
+        """The eyes, the mood's caption, the voice bars and a footer. Only what changed is presented: most
+        frames only the eyes, or just their pupils."""
         mm = self.geometry.mm
         now = time.monotonic()
-        area, stop_rect = self.face_area()
-        inner = area.inflate(-2 * mm(2.5), -2 * mm(2))
-        caption_band, footer_band, bars_band = mm(4), mm(5), mm(8)
-        eyes_rect = pygame.Rect(inner.left, inner.top + caption_band, inner.width,
-                                inner.height - caption_band - footer_band - bars_band)
-        bars_rect = pygame.Rect(0, 0, inner.width * 6 // 10, bars_band - mm(2))
-        bars_rect.midtop = (inner.centerx, eyes_rect.bottom + mm(1))
+        rects = self.face_rects()
+        inner = rects['inner']
+        colour = self.face_eyes_colour()
         footer, alert = self.face_texts()
-        state = self.screen_state()
-        bars = voice_bar_heights(self.mood, now)
-        static = (EYES, area, self.mood.caption, footer, alert, state, self.face_eyes_colour())
-        key = static + (self.eyes.signature(), bars)
-        if key == self.drawn_key:
+        caption = self.mood.caption if self.mood.name != 'offline' else ''  # offline: the footer's alert says why
+        whole = (EYES, self.screen_state(), colour)
+        parts = {'caption': caption, 'footer': (footer, alert), 'bars': voice_bar_heights(self.mood, now),
+                 'eyes': self.eyes.signature()}
+        previous = self.drawn_key if isinstance(self.drawn_key, dict) and self.drawn_key['whole'] == whole \
+            else None
+        if previous is not None and all(previous[name] == value for name, value in parts.items()):
+            self.face_moving = False
             return
-        full = self.drawn_key is None or self.drawn_key[:len(static)] != static
+        self.face_moving = True
 
         surface = self.surface
         surface.fill(ui.FACE_BACKGROUND)
-        draw_eyes(surface, eyes_rect, self.eyes.drawn_look(), self.eyes.squash, self.face_eyes_colour(),
-                  ui.FACE_BACKGROUND, self.eye_sprites)
-        if bars:
-            colour = ui.AMBER if self.mood.bars == 'listening' else self.eyes_colour
-            draw_voice_bars(surface, bars_rect, bars, colour)
-        if self.mood.caption and self.mood.name != 'offline':  # offline: the alert in the footer says why
-            ui.draw_text(surface, self.font, self.mood.caption, self.face_eyes_colour(),
-                         (inner.left, inner.top + mm(2)), max_width=inner.width // 2)
-        footer_y = inner.bottom - footer_band // 2
-        right = inner.right
+        drawn_eyes = draw_eyes(surface, rects['eyes'], self.eyes.drawn_look(), self.eyes.squash, colour,
+                               ui.FACE_BACKGROUND, self.eye_sprites)
+        if parts['bars']:
+            bars_colour = ui.AMBER if self.mood.bars == 'listening' else self.eyes_colour
+            draw_voice_bars(surface, rects['bars'], parts['bars'], bars_colour)
+        if caption:
+            ui.draw_text(surface, self.font, caption, colour, (inner.left, rects['caption'].centery),
+                         max_width=rects['caption'].width)
+        footer_y = rects['footer'].centery
         if alert is not None:
             right = ui.draw_text(surface, self.font, alert[0], alert[1], (inner.right, footer_y), 'right',
                                  inner.width // 2).left - mm(3)
@@ -605,14 +624,21 @@ class PanelApp:
                                  (inner.right, footer_y), 'right').left - mm(3)
         ui.draw_text(surface, self.small_font, footer, ui.FACE_DIM, (inner.left, footer_y),
                      max_width=max(mm(5), right - inner.left))
-        self.buttons = [self.stop_button(stop_rect)]
+        self.buttons = [self.stop_button(rects['stop'])]
         self.draw_buttons()
-        self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
-        if full:
+        self.draw_popup(rects['area'].inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
+        if previous is None:
             self.present_full()
         else:
-            self.present_areas([eyes_rect, bars_rect])
-        self.drawn_key = key
+            dirty = []
+            if previous['eyes'] != parts['eyes']:
+                dirty += eyes_dirty(previous['drawn_eyes'], drawn_eyes, rects['eyes'])
+            for name in ('bars', 'caption', 'footer'):
+                if previous[name] != parts[name]:
+                    dirty.append(rects[name])
+            if dirty:
+                self.present_areas(dirty)
+        self.drawn_key = dict(parts, whole=whole, drawn_eyes=drawn_eyes)
 
     def hud_data(self) -> HudData:
         frame = self.frames.latest()
@@ -1257,7 +1283,8 @@ class PanelApp:
         if mode == HUD:
             return self.p['hud_fps']
         if mode == EYES or self.screen.display_on:
-            return self.p['face_fps']
+            # slower while the eyes are still, at the cost of starting a blink or a glance up to 1/face_idle_fps late
+            return self.p['face_fps'] if self.face_moving else self.p['face_idle_fps']
         return self.p['sleep_fps']
 
 
