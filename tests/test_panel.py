@@ -242,6 +242,39 @@ def test_power_off_notice_shuts_the_jetson_down_after_the_delay(shutdown_jetson_
     assert app.power_off_notice is None  # handled once
 
 
+@pytest.mark.parametrize('shutdown_jetson_too', [True, False])
+def test_shutdown_with_the_rdk_x3_unreachable_powers_off_the_jetson_alone(shutdown_jetson_too):
+    app = make_app(90, connected=False)
+    app.p['shutdown_jetson_too'] = shutdown_jetson_too
+    app.tab = panel_app.TAB_SYSTEM
+    app.draw()
+    buttons = {button.key: button for button in app.buttons}
+    if not shutdown_jetson_too:  # this panel may not power off its own machine: nothing to do without the RDK X3
+        assert 'shutdown_jetson' not in buttons and not buttons['shutdown'].enabled
+        return
+    assert 'shutdown' not in buttons and not buttons['reboot'].enabled
+    button = buttons['shutdown_jetson']
+    assert button.enabled and button.sublabel == 'Jetson'
+    button.action()  # first tap only arms it
+    assert app.jetson_shutdown_at is None
+    button.action()
+    assert app.jetson_shutdown_at is not None and app.sup_link.sent == []
+    assert 'jetson' in app.popup[0].lower()
+
+
+def test_shutdown_armed_for_the_jetson_alone_does_not_confirm_the_robot_shutdown():
+    # the link comes back between the two taps: the second tap only arms the shutdown of both boards
+    app = make_app(90, connected=False)
+    app.p['shutdown_jetson_too'] = True  # the robot's value (the config's windows: section turns it off)
+    app.tab = panel_app.TAB_SYSTEM
+    app.draw()
+    {button.key: button for button in app.buttons}['shutdown_jetson'].action()
+    app.sup_link = FakeLink('supervisor', SYSTEM_STATUS)
+    app.draw()
+    {button.key: button for button in app.buttons}['shutdown'].action()
+    assert app.sup_link.sent == [] and app.jetson_shutdown_at is None
+
+
 def test_status_is_json_shaped():
     # the fixtures above mirror the server messages; keep them serialisable like the real ones
     json.dumps(ROBOT_STATUS)

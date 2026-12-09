@@ -40,6 +40,8 @@ jetson_thermal_zone_type: 'CPU-therm'
 # When the RDK X3 shuts the robot down (Shut down here, or the robot's body buttons held together), its supervisor
 # tells the panel (robot_link.panel.MSG_POWER_OFF) and the panel powers the Jetson off after the delay. The Jetson
 # main app does it too (power_off_with_rdk_x3 in main_thread.yaml), so the Jetson goes down without the panel too.
+# It also lets Shut down power off the Jetson alone, at once, while the RDK X3 is off or unreachable; when false,
+# the panel never powers off the machine it runs on.
 shutdown_jetson_too: true
 jetson_shutdown_delay: 3.0
 # no sudo: the jetson user has no passwordless sudo, but polkit lets the user of the active desktop session power

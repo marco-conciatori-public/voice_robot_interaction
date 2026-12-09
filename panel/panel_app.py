@@ -6,7 +6,8 @@ always visible. It never touches robot hardware: every action is a command to on
 RDK X3 (the main app's panel endpoint and the supervisor, see robot_link/status_link.py and robot_link/panel.py).
 
 Pages: Status, Controls, Threads (main-app thread health), System (log, restart, reboot, shutdown).
-Dangerous actions need a second tap within confirm_timeout seconds.
+Dangerous actions need a second tap within confirm_timeout seconds. With the RDK X3 unreachable every action is
+disabled but Shut down, which then powers off the Jetson alone.
 
 Settings: configs/panel_app.yaml (no command-line arguments). On Windows the values under its `windows:` key
 override the others, for development on the PC through an SSH tunnel to the robot (see the config).
@@ -289,6 +290,13 @@ class PanelApp:
                             ui.YELLOW)
         else:
             self.show_popup('RDK X3 shutting down', ui.YELLOW)
+
+    def shut_down_jetson_alone(self) -> None:
+        """Shut down with the RDK X3 off or unreachable: the Jetson powers off at once (shutdown_jetson_if_due)."""
+        if self.verbose >= 1:
+            print('Shutting the Jetson down (RDK X3 unreachable)')
+        self.jetson_shutdown_at = time.monotonic()
+        self.show_popup('Shutting down the Jetson', ui.YELLOW)
 
     def shutdown_jetson_if_due(self) -> None:
         if self.jetson_shutdown_at is None or time.monotonic() < self.jetson_shutdown_at:
@@ -781,18 +789,27 @@ class PanelApp:
         mm = self.geometry.mm
         sup_ok = self.sup_link.state() != status_link.STATE_DOWN
 
-        def danger(key, label, name, args=None, sublabel=None):
+        def danger(key, label, run, sublabel=None, enabled=sup_ok):
             def action():
                 if self.confirmed(key):
-                    self.send(self.sup_link, name, args)
-            return ui.Button(key, (0, 0, 0, 0), self.arm_label(key, label), action=action if sup_ok else None,
+                    run()
+            return ui.Button(key, (0, 0, 0, 0), self.arm_label(key, label), action=action if enabled else None,
                              colour=ui.RED if self.confirm_key == key else ui.PANEL, sublabel=sublabel)
 
+        def supervisor(name, args=None):
+            return lambda: self.send(self.sup_link, name, args)
+
+        if sup_ok or not self.p['shutdown_jetson_too']:
+            shutdown = danger('shutdown', 'Shut down', supervisor(panel.SUP_CMD_SHUTDOWN, {'confirm': True}),
+                              'all' if self.p['shutdown_jetson_too'] else 'RDK X3')
+        else:
+            # the RDK X3 is off or unreachable, so it cannot shut the robot down: the Jetson alone can still go.
+            # Its own key, so a tap armed here never confirms the shutdown of both if the link comes back.
+            shutdown = danger('shutdown_jetson', 'Shut down', self.shut_down_jetson_alone, 'Jetson', enabled=True)
         buttons = [
-            danger('restart_app', 'Restart app', panel.SUP_CMD_RESTART_MAIN_APP),
-            danger('reboot', 'Reboot', panel.SUP_CMD_REBOOT, {'confirm': True}, 'RDK X3'),
-            danger('shutdown', 'Shut down', panel.SUP_CMD_SHUTDOWN, {'confirm': True},
-                   'all' if self.p['shutdown_jetson_too'] else 'RDK X3'),
+            danger('restart_app', 'Restart app', supervisor(panel.SUP_CMD_RESTART_MAIN_APP)),
+            danger('reboot', 'Reboot', supervisor(panel.SUP_CMD_REBOOT, {'confirm': True}), 'RDK X3'),
+            shutdown,
             ui.Button('refresh_log', (0, 0, 0, 0), 'Refresh log', action=self.request_log if sup_ok else None),
         ]
         # one row of four in landscape, so the log gets the height
