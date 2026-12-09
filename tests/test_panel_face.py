@@ -273,6 +273,14 @@ def test_a_touch_while_asleep_only_wakes_it_up():
     assert screen.touched(142) is False
 
 
+def test_a_touch_while_the_eyes_close_wakes_it_and_may_act():
+    screen = ScreenModes(EYES, app_timeout=20, sleep_after=120, sleep_animation=3, now=0)
+    screen.update(121)
+    assert screen.falling_asleep()
+    assert screen.touched(122) is False  # STOP still shows: it must work
+    assert screen.update(122) == [] and screen.mode == EYES and screen.display_on
+
+
 def test_sleep_after_zero_never_sleeps():
     screen = ScreenModes(EYES, app_timeout=20, sleep_after=0, now=0)
     screen.update(10_000)
@@ -365,6 +373,19 @@ def test_a_touch_that_wakes_the_screen_does_not_press_stop(robot_status, fake_su
     app.update_screen()
     assert app.screen.mode == EYES
     assert fake_subprocess.ran == app.p['display_on_commands']
+
+
+def test_stop_works_while_the_eyes_close(robot_status):
+    app = make_app(90, mode=EYES)
+    app.app_link = FakeLink('main_app', robot_status)
+    now = time.monotonic()
+    app.screen.mode, app.screen.asleep_since, app.screen.last_activity = SLEEP, now, now - 200
+    app.draw()
+    stop = {button.key: button for button in app.buttons}['stop'].rect.center
+    tap(app, stop)
+    assert app.app_link.sent == [(panel.CMD_STOP, None)]
+    app.update_screen()
+    assert app.screen.mode == EYES
 
 
 def test_falling_asleep_switches_the_display_off(monkeypatch, fake_subprocess):

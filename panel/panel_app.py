@@ -406,7 +406,7 @@ class PanelApp:
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 now = time.monotonic()
                 if self.screen.touched(now):
-                    # it only wakes the screen up: the display was dark, or the eyes were closing
+                    # it only wakes the screen up: the display was dark
                     self.pressed_key = None
                     continue
                 button = self.button_at(event.pos)

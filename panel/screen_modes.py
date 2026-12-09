@@ -10,7 +10,8 @@ Eyes and HUD are the "idle displays": the Eyes and HUD buttons choose which one,
 left alone. A touch on the idle display opens the app; app_timeout seconds without a touch bring the idle display
 back. With no touch and no robot activity (a command from any controller, the wheels turning, the voice, a
 target in view) for sleep_after seconds the screen falls asleep: the eyes close for sleep_animation seconds, then
-the display is switched off. A touch or new robot activity wakes it up, on the idle display.
+the display is switched off. A touch or new robot activity wakes it up, on the idle display (a touch on the dark
+display does nothing else).
 
 Times are time.monotonic() values passed in, so the rules are tested without waiting.
 """
@@ -50,11 +51,12 @@ class ScreenModes:
             self.last_activity = when
 
     def touched(self, now: float) -> bool:
-        """A touch anywhere. True if it only wakes the screen up (at the next update): it must not act on anything,
-        the display was dark or the eyes were closing."""
+        """A touch anywhere: it wakes the screen up, at the next update, if it was falling asleep. True if it must
+        not act on anything: the display was dark, nothing could be seen under the finger. While the eyes are
+        closing the screen still shows STOP, and STOP must work wherever it shows."""
         self.last_touch = now
         self.note_activity(now)
-        return self.mode == SLEEP
+        return self.mode == SLEEP and not self.display_on
 
     def open_app(self, now: float) -> None:
         self.mode = APP
