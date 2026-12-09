@@ -163,6 +163,16 @@ SYSTEM_STATUS = {
     'fan': {'state': 'active'},
 }
 
+JETSON_THREAD_NAMES = ('ethernet_client', 'ethernet_client_receiver', 'ethernet_client_sender', 'frame_streamer',
+                       'link_power_off', 'main_loop', 'microphone_listener', 'panel_status_server',
+                       'reasoning_service', 'tts_service', 'usb_camera')
+JETSON_STATUS = {
+    'seq': 1, 'time': 0, 'uptime': 100,
+    'threads': [{'name': name, 'state': 'ok', 'reason': '', 'seconds_since_beat': 0.1, 'last_error': None}
+                for name in JETSON_THREAD_NAMES],
+    'threads_summary': {'ok': len(JETSON_THREAD_NAMES)},
+}
+
 
 class FakeLink:
     def __init__(self, name, status):
@@ -209,7 +219,7 @@ def fake_subprocess(monkeypatch):
     return fake
 
 
-def make_app(rotation, connected=True):
+def make_app(rotation, connected=True, jetson_app=True):
     parameters = panel_app.load_config(rotation=rotation, fullscreen=False, window_scale=1.0)
     app = panel_app.PanelApp.__new__(panel_app.PanelApp)
     # build it without starting the real network links
@@ -221,6 +231,7 @@ def make_app(rotation, connected=True):
         status_link.Link.start = original
     app.app_link = FakeLink('main_app', ROBOT_STATUS if connected else None)
     app.sup_link = FakeLink('supervisor', SYSTEM_STATUS if connected else None)
+    app.jetson_link = FakeLink('jetson_app', JETSON_STATUS if jetson_app else None)
     app.log_lines = ['Nov 28 23:50:11 ubuntu bash[1]: Panel server listening on 192.168.10.11:65436'] * 50
     return app
 
@@ -410,6 +421,57 @@ def test_status_is_json_shaped():
     # the fixtures above mirror the server messages; keep them serialisable like the real ones
     json.dumps(ROBOT_STATUS)
     json.dumps(SYSTEM_STATUS)
+
+
+def draw_threads_page(app, monkeypatch) -> list:
+    """Draw the Threads page; return every text drawn, with its position."""
+    drawn = []
+    original = ui.draw_text
+
+    def spy(surface, font, text, colour, position, *args, **kwargs):
+        drawn.append((str(text), position))
+        return original(surface, font, text, colour, position, *args, **kwargs)
+
+    monkeypatch.setattr(ui, 'draw_text', spy)
+    app.tab = panel_app.TAB_THREADS
+    app.draw()
+    return drawn
+
+
+@pytest.mark.parametrize('rotation', [0, 90])
+def test_threads_page_shows_both_main_programs(monkeypatch, rotation):
+    texts = [text for text, _ in draw_threads_page(make_app(rotation), monkeypatch)]
+    assert 'RDK X3' in texts and 'Jetson' in texts
+    assert 'task_serial_receive' in texts  # the RDK X3 problem row, first of its section
+    assert 'ethernet_client' in texts  # the first Jetson row
+
+
+@pytest.mark.parametrize('rotation', [0, 90])
+def test_the_jetson_threads_stay_on_screen_with_the_rdk_x3_unreachable(monkeypatch, rotation):
+    app = make_app(rotation, connected=False)
+    drawn = draw_threads_page(app, monkeypatch)
+    texts = [text for text, _ in drawn]
+    assert 'unreachable' in texts
+    assert not [text for text in texts if text.startswith('task_')]  # no guessed RDK X3 rows
+    jetson_rows = [(text, position) for text, position in drawn if text in JETSON_THREAD_NAMES]
+    assert len(jetson_rows) >= 4
+    if rotation == 90:
+        # landscape: none under the "RDK X3 unreachable" strip over the bottom of the page
+        strip_top = app.layout()['content'].bottom - app.geometry.mm(6)
+        assert all(position[1] < strip_top for _, position in jetson_rows)
+
+
+@pytest.mark.parametrize('connected, expected', [(True, 'main app down'), (False, 'unreachable')])
+def test_the_rdk_x3_section_says_why_it_is_empty(monkeypatch, connected, expected):
+    app = make_app(90)
+    app.app_link = FakeLink('main_app', None)  # the supervisor (RDK X3 pill) still answers when connected
+    app.sup_link = FakeLink('supervisor', SYSTEM_STATUS if connected else None)
+    assert expected in [text for text, _ in draw_threads_page(app, monkeypatch)]
+
+
+def test_the_jetson_section_says_when_its_program_is_not_running(monkeypatch):
+    texts = [text for text, _ in draw_threads_page(make_app(90, jetson_app=False), monkeypatch)]
+    assert 'main program not running' in texts and 'task_serial_receive' in texts
 
 
 def test_threads_page_never_hides_a_problem_behind_a_healthy_thread():

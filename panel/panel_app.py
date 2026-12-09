@@ -1,11 +1,13 @@
 """
-Touch panel of the robot, run on the Jetson (endpoints on the RDK X3: yahboom_rdk_x3_robot panel_server.py and supervisor/).
+Touch panel of the robot, run on the Jetson (endpoints on the RDK X3: yahboom_rdk_x3_robot panel_server.py and supervisor/;
+on the Jetson: the main program's status server, main_thread.py).
 
 Shows the robot and system state and offers settings, toggles and recovery actions, with a STOP button that is
 always visible. It never touches robot hardware: every action is a command to one of the two servers on the
 RDK X3 (the main app's panel endpoint and the supervisor, see robot_link/status_link.py and robot_link/panel.py).
 
-Pages: Status, Controls, Threads (main-app thread health), System (log, restart, reboots, shutdown).
+Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's), System
+(log, restart, reboots, shutdown).
 Dangerous actions need a second tap within confirm_timeout seconds. The System page's buttons also act on the
 Jetson itself (jetson_actions): Restart app restarts the main program on both boards, Reboot Jetson; with the
 RDK X3 unreachable, Restart app and Shut down act on the Jetson alone.
@@ -205,8 +207,13 @@ class PanelApp:
         self.sup_link = status_link.Link('supervisor', host, parameters['supervisor_port'], panel.MSG_SYSTEM_STATUS,
                                    panel.SUPERVISOR_HEARTBEAT_TIMEOUT,
                                    on_message={panel.MSG_POWER_OFF: self.on_power_off}, **common)
+        # the Jetson main program, on this machine: its thread health (Threads page)
+        self.jetson_link = status_link.Link('jetson_app', parameters['jetson_app_host'], parameters['jetson_app_port'],
+                                            panel.MSG_JETSON_APP_STATUS, panel.JETSON_APP_HEARTBEAT_TIMEOUT,
+                                            **common)
         self.app_link.start()
         self.sup_link.start()
+        self.jetson_link.start()
         self.jetson = JetsonStats(parameters['jetson_thermal_zone_type'])
 
         self.tab = TAB_STATUS
@@ -771,38 +778,81 @@ class PanelApp:
         for cell, rect in zip(toggles, ui.grid(right, 2, -(-len(toggles) // 2), gap)):
             place(cell, rect)
 
+    def thread_sections(self) -> list:
+        """(title, threads sorted worst first, summary, unavailable) for the two main programs, the RDK X3's and
+        the Jetson's. unavailable is (text, colour) when a program cannot be read: one line saying why, instead
+        of a list of guessed rows (its thread names are not even known if the panel never reached it)."""
+        sections = []
+        for title, link in (('RDK X3', self.app_link), ('Jetson', self.jetson_link)):
+            status = link.status()
+            unavailable = None
+            if status is None:
+                if link is self.jetson_link:
+                    unavailable = ('main program not running', ui.RED)
+                elif self.sup_link.state() == status_link.STATE_DOWN:
+                    unavailable = ('unreachable', ui.RED)
+                else:
+                    unavailable = ('main app down', ui.YELLOW)
+            # worst first (error, warning, stopped, ok), so whatever does not fit at the bottom is the healthiest
+            threads = sorted((status or {}).get('threads') or [],
+                             key=lambda row: (_STATE_ORDER.get(row.get('state'), 9), row.get('name', '')))
+            sections.append((title, threads, (status or {}).get('threads_summary') or {}, unavailable))
+        return sections
+
+    @staticmethod
+    def thread_lines(row: dict) -> int:
+        """Rows of text a thread takes: a second one for why it is not ok."""
+        return 2 if row.get('state') != 'ok' and (row.get('reason') or row.get('last_error')) else 1
+
     def draw_threads(self, area, gap) -> None:
-        status = self.app_link.status()
-        if status is None:
-            ui.draw_text(self.surface, self.font, 'Main app not connected', ui.TEXT_DIM, (area.left, area.top + 20))
-            return
-        # worst first (error, warning, stopped, ok), so whatever does not fit at the bottom is the healthiest
-        threads = sorted(status.get('threads') or [],
-                         key=lambda row: (_STATE_ORDER.get(row.get('state'), 9), row.get('name', '')))
-        summary = status.get('threads_summary') or {}
         mm = self.geometry.mm
+        if self.landscape and self.link_alert() is not None:
+            # the link alert strip covers the bottom of the page (draw_link_alert): the Jetson rows stay above it
+            area = pygame.Rect(area.left, area.top, area.width, area.height - mm(6) - gap)
+        sections = self.thread_sections()
+        row_height = mm(self.p['row_mm'])
+        header_height = mm(6)
+        if area.width >= mm(70) and area.width > area.height:
+            # landscape: one column per board
+            width = (area.width - gap * 3) // 2
+            rects = [pygame.Rect(area.left, area.top, width, area.height),
+                     pygame.Rect(area.right - width, area.top, width, area.height)]
+        else:
+            # portrait: one board under the other, the height shared in proportion to what each needs
+            needs = [header_height + (0 if unavailable else sum(self.thread_lines(row) for row in threads)
+                                      * row_height) for _, threads, _, unavailable in sections]
+            first = needs[0] if sum(needs) <= area.height else area.height * needs[0] // sum(needs)
+            first = max(first, min(needs[0], header_height + 2 * row_height))
+            rects = [pygame.Rect(area.left, area.top, area.width, first),
+                     pygame.Rect(area.left, area.top + first + gap, area.width, area.height - first - gap)]
+        for rect, (title, threads, summary, unavailable) in zip(rects, sections):
+            self.draw_thread_section(rect, title, threads, summary, unavailable, header_height, row_height)
+
+    def draw_thread_section(self, area, title: str, threads: list, summary: dict, unavailable, header_height: int,
+                            row_height: int) -> None:
+        mm = self.geometry.mm
+        centre = area.top + header_height // 2
+        ui.draw_text(self.surface, self.font, title, ui.BLUE, (area.left, centre))
+        x = area.left + self.font.size(title)[0] + mm(2)
+        if unavailable is not None:
+            ui.draw_text(self.surface, self.font, unavailable[0], unavailable[1], (x, centre),
+                         max_width=area.right - x)
+            return
         header = '  '.join(f'{state} {summary[state]}' for state in ('error', 'warning', 'stopped', 'ok')
                            if summary.get(state))
-        ui.draw_text(self.surface, self.font, header or 'no threads', ui.TEXT, (area.left, area.top + mm(2.5)))
-        row_height = mm(self.p['row_mm'])
-        # two columns when the area is wide (landscape)
-        columns = 2 if area.width >= mm(70) and area.width > area.height else 1
-        column_width = (area.width - gap * 3 * (columns - 1)) // columns
-        column, top = 0, area.top + mm(6)
-        y = top
+        ui.draw_text(self.surface, self.font, header or 'no threads', ui.TEXT, (x, centre), max_width=area.right - x)
+        left, right, column_width = area.left, area.right, area.width
+        y = area.top + header_height
         hidden = []
         for index, row in enumerate(threads):
-            lines = 2 if row.get('state') != 'ok' and (row.get('reason') or row.get('last_error')) else 1
-            if y + lines * row_height > area.bottom - row_height:
-                if column + 1 < columns:
-                    column, y = column + 1, top
-                else:
-                    # hide this row and every row after it: a shorter, healthier row further down must never
-                    # take the place of a problem row that did not fit
-                    hidden = threads[index:]
-                    break
-            left = area.left + column * (column_width + gap * 3)
-            right = left + column_width
+            lines = self.thread_lines(row)
+            # the last row is kept for the "+N more" line, unless every thread fits
+            rest = sum(self.thread_lines(other) for other in threads[index:]) * row_height
+            if y + rest > area.bottom and y + lines * row_height > area.bottom - row_height:
+                # hide this row and every row after it: a shorter, healthier row further down must never
+                # take the place of a problem row that did not fit
+                hidden = threads[index:]
+                break
             centre = y + row_height // 2
             colour = ui.STATE_COLOURS.get(row.get('state'), ui.GREY)
             pygame.draw.circle(self.surface, colour, (left + mm(1.5), centre), mm(1.2))

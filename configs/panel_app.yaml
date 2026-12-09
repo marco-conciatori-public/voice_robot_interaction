@@ -4,6 +4,9 @@ verbose: 1
 rdk_x3_host: '192.168.10.11'
 panel_port: 65436      # main app panel endpoint (robot_link.endpoints.PANEL_PORT)
 supervisor_port: 65437 # supervisor (robot_link.endpoints.SUPERVISOR_PORT)
+# the Jetson main program's thread health, on this machine (robot_link.endpoints.JETSON_APP_HOST / _PORT)
+jetson_app_host: '127.0.0.1'
+jetson_app_port: 65438
 retry_interval: 1.0    # seconds between reconnection attempts
 connect_timeout: 2.0   # seconds
 
@@ -61,6 +64,8 @@ jetson_app_restart_commands:
 # PC development (applied only on Windows): run the panel in a window, against the robot through an SSH tunnel.
 # Open the tunnel first, in a terminal, and keep it open:
 #   ssh -N -L 65436:192.168.10.11:65436 -L 65437:192.168.10.11:65437 root@192.168.1.10
+# and, for the Jetson section of the Threads page, a second one:
+#   ssh -N -L 65438:127.0.0.1:65438 jetson@192.168.1.6
 windows:
   rdk_x3_host: '127.0.0.1'
   fullscreen: false
