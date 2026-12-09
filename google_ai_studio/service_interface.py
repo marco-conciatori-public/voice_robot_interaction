@@ -24,13 +24,16 @@ class GoogleAIStudioService:
     It manages the communication with the Google AI Studio API and handles requests and responses.
     """
 
-    def __init__(self, shared_variable_manager, status_led=None, **kwargs):
+    def __init__(self, shared_variable_manager, status_led=None, activity=None, **kwargs):
         """
         :param status_led: optional VoiceStatusLed, told when each request is done (it is red until then).
+        :param activity: optional voice_activity.VoiceActivity, told while a speech synthesis call runs (the
+            touch panel's face still shows "thinking" then).
         """
         parameters = args.import_args(yaml_path=gc.CONFIG_FOLDER_PATH + 'service_interface.yaml', **kwargs)
         self.shared_variable_manager = shared_variable_manager
         self.status_led = status_led
+        self.activity = activity
         # HttpOptions.timeout is in milliseconds; None waits forever. A request that times out raises like
         # any other API error, so it takes the existing error paths of the reasoning and TTS loops.
         timeout_ms = int(parameters['request_timeout'] * 1000) if parameters['request_timeout'] else None
@@ -367,39 +370,49 @@ class GoogleAIStudioService:
                         print(request)
                     time.sleep(0.02)
                     continue
-                call_start = time.monotonic()
+                if self.activity is not None:
+                    self.activity.tts_started()
                 try:
-                    audio_response = tts_service.text_to_speech(
-                        text_input=request,
-                        client=self.client,
-                        **self.tts_parameters,
-                        verbose=self.verbose,
-                    )
-                    self._log_call_duration(call_name='TTS', start=call_start)
-                except Exception as e:
-                    self._log_call_duration(call_name='TTS', start=call_start, failed=True)
-                    thread_health.report_exception(exception=e, message='Error in TTS service')
-                    audio_response = None
-                    # A rate limit or an exhausted quota is temporary, so pause TTS for a while instead
-                    # of calling the API again for every following request only to fail the same way.
-                    if rate_limit_guard.is_rate_limit(e):
-                        notice_key = self.tts_guard.register_failure(exception=e)
-                        print(f'TTS rate limit reached (429). Responses will be printed in the console '
-                              f'for the next {self.tts_guard.remaining_cooldown():.0f} s.')
-                        self._play_notice(notice_key)
-                    if self.verbose >= 1:
-                        print(request)
-                else:
-                    # The quota is flowing again, so forget how bad it was before. Queued before the
-                    # answer itself, so "available again" is not heard after the proof of it.
-                    self._play_notice(self.tts_guard.register_success())
-                if audio_response is not None:
-                    self.shared_variable_manager.add_to(queue_name='audio_to_play', value=audio_response)
+                    self._synthesize(request)
+                finally:
+                    if self.activity is not None:
+                        self.activity.tts_finished()
             else:
                 # See run_reasoning_service: the idle pass is where a cooldown running out is noticed.
                 self._play_notice(self.tts_guard.poll_recovery())
                 time.sleep(0.2)
             time.sleep(0.02)
+
+    def _synthesize(self, request: str) -> None:
+        """One speech synthesis request: the audio goes to audio_to_play, a failure is reported."""
+        call_start = time.monotonic()
+        try:
+            audio_response = tts_service.text_to_speech(
+                text_input=request,
+                client=self.client,
+                **self.tts_parameters,
+                verbose=self.verbose,
+            )
+            self._log_call_duration(call_name='TTS', start=call_start)
+        except Exception as e:
+            self._log_call_duration(call_name='TTS', start=call_start, failed=True)
+            thread_health.report_exception(exception=e, message='Error in TTS service')
+            audio_response = None
+            # A rate limit or an exhausted quota is temporary, so pause TTS for a while instead
+            # of calling the API again for every following request only to fail the same way.
+            if rate_limit_guard.is_rate_limit(e):
+                notice_key = self.tts_guard.register_failure(exception=e)
+                print(f'TTS rate limit reached (429). Responses will be printed in the console '
+                      f'for the next {self.tts_guard.remaining_cooldown():.0f} s.')
+                self._play_notice(notice_key)
+            if self.verbose >= 1:
+                print(request)
+        else:
+            # The quota is flowing again, so forget how bad it was before. Queued before the
+            # answer itself, so "available again" is not heard after the proof of it.
+            self._play_notice(self.tts_guard.register_success())
+        if audio_response is not None:
+            self.shared_variable_manager.add_to(queue_name='audio_to_play', value=audio_response)
 
     def start_services(self) -> None:
         """

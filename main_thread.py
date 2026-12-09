@@ -8,11 +8,13 @@ from robot_link import panel
 from robot_link import endpoints
 from robot_link import thread_health
 from robot_link.status_link import Link, StatusServer
+from voice_activity import VoiceActivity
 from sensors.camera.usb_camera import UsbCamera
 from hardware_interaction import HardwareInteraction
 from thread_shared_variables import SharedVariableManager
 from ethernet_connection.ethernet_client import EthernetClient
 from ethernet_connection.frame_streamer import FrameStreamerClient
+from ethernet_connection.panel_frame_server import PanelFrameServer
 # The Google voice interaction components (service_interface, MicrophoneListener) are imported lazily inside
 # main_thread(), only when enable_voice_interaction is True, so their dependencies (google genai, pyaudio,
 # sounddevice) are not required when the feature is disabled.
@@ -33,10 +35,18 @@ def main_thread(**kwargs):
     thread_health.configure(yaml_path=gc.CONFIG_FOLDER_PATH + 'thread_health.yaml')
     thread_health.register()
     thread_health.start_monitor()
-    start_panel_status_server(verbose=verbose)
 
     # Initialize the shared variable manager
     shared_variable_manager = SharedVariableManager(verbose=verbose)
+
+    # The touch panel runs on this machine too. Its status (thread health, and the voice state for its face:
+    # listening, thinking, speaking, see voice_activity.py) starts first, so the panel shows the threads even if
+    # what follows fails; the arm camera frames are for its HUD.
+    voice_activity = VoiceActivity(enabled=enable_voice_interaction, speaker_sample_rate=endpoints.SPEAKER_SAMPLE_RATE,
+                                   shared_variable_manager=shared_variable_manager)
+    start_panel_status_server(voice_activity=voice_activity, verbose=verbose)
+    PanelFrameServer(shared_variable_manager=shared_variable_manager, host=endpoints.JETSON_FRAME_HOST,
+                     port=endpoints.JETSON_FRAME_PORT, verbose=min(verbose, 1)).start()
 
     # Initialize the hardware interaction interface
     hardware_interaction = HardwareInteraction(shared_variable_manager=shared_variable_manager, verbose=verbose)
@@ -65,10 +75,15 @@ def main_thread(**kwargs):
             verbose=verbose,
         )
 
+        # the LED's state is the voice state the panel's face shows; the microphone level goes there too
+        voice_activity.status_led = microphone_listener.status_led
+        microphone_listener.activity = voice_activity
+
         # Initialize the Google AI Studio service interface
         google_ai_studio_service = service_interface.GoogleAIStudioService(
             shared_variable_manager=shared_variable_manager,
             status_led=microphone_listener.status_led,
+            activity=voice_activity,
             verbose=verbose,
         )
         google_ai_studio_service.start_services()
@@ -153,6 +168,7 @@ def main_thread(**kwargs):
                     print(f'Audio response received.')
                 # The speakers are on the RDK X3 (via the ReSpeaker); send the PCM there to be played.
                 speaker_client.send_audio(audio_to_play)
+                voice_activity.speech_sent(audio_to_play)
             else:
                 time.sleep(0.2)
         else:
@@ -183,10 +199,11 @@ def start_power_off_listener(command: list, verbose: int = 0) -> Link:
     return link
 
 
-def start_panel_status_server(verbose: int = 0) -> StatusServer:
+def start_panel_status_server(voice_activity: VoiceActivity, verbose: int = 0) -> StatusServer:
     """
     The thread health of this program, for the touch panel's Threads page (robot_link.panel.MSG_JETSON_APP_STATUS),
-    on the Jetson itself: the panel runs here too. Its heartbeat also tells the panel that this program is running.
+    and the voice state, for its face, on the Jetson itself: the panel runs here too. Its heartbeat also tells the
+    panel that this program is running.
     """
     start_time = time.time()
 
@@ -196,7 +213,7 @@ def start_panel_status_server(verbose: int = 0) -> StatusServer:
         for row in threads:
             summary[row['state']] = summary.get(row['state'], 0) + 1
         return {'seq': seq, 'time': time.time(), 'uptime': round(time.time() - start_time, 1),
-                'threads': threads, 'threads_summary': summary}
+                'threads': threads, 'threads_summary': summary, 'voice': voice_activity.snapshot()}
 
     server = StatusServer('panel_status_server', endpoints.JETSON_APP_HOST, endpoints.JETSON_APP_PORT,
                           panel.MSG_JETSON_APP_STATUS, build_status, panel.JETSON_APP_STATUS_INTERVAL,

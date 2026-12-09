@@ -56,6 +56,14 @@ class VoiceStatusLed:
             self._pending_requests = max(0, self._pending_requests - 1)
             self._update()
 
+    def state(self) -> str:
+        """'listening' while recording, 'thinking' while recordings wait for an answer, else 'idle' (what the LED
+        shows as green, red and off; the touch panel's face shows it too, see voice_activity.py)."""
+        with self._lock:
+            if self._recording:
+                return 'listening'
+            return 'thinking' if self._pending_requests > 0 else 'idle'
+
     def _colour(self) -> tuple:
         if self._recording:
             return self._green

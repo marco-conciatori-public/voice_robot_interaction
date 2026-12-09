@@ -49,6 +49,8 @@ class MicrophoneListener:
         # on to GoogleAIStudioService by main_thread, which reports there when a request is finished.
         self.status_led = VoiceStatusLed(set_rgb=self.hardware_interaction.rgb_led,
                                          intensity=parameters['led_intensity'])
+        # voice_activity.VoiceActivity, told how loud the microphone is (the touch panel's face); set by main_thread
+        self.activity = None
 
     def listen(self):
         """
@@ -78,6 +80,8 @@ class MicrophoneListener:
                     self.start_recording()
                 if pcm_bytes:
                     self.current_recording.append(pcm_bytes)
+                    if self.activity is not None:
+                        self.activity.mic_audio(pcm_bytes)
                 if self._recorded_seconds() >= self.max_recording_duration:
                     if self.verbose >= 1:
                         print(f'Max recording duration ({self.max_recording_duration}s) reached, finalizing.')
