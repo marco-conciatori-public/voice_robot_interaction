@@ -1275,6 +1275,8 @@ class PanelApp:
     # ------------------------------------------------------------------ main loop
 
     def run(self) -> None:
+        # the display may still be off from a panel that stopped while asleep: this one starts awake
+        self.set_display_power(True)
         clock = pygame.time.Clock()
         running = True
         while running:
