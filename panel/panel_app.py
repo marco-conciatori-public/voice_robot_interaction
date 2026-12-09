@@ -260,7 +260,7 @@ class PanelApp:
         self.frame_surface = None  # the last arm camera frame, converted for fast blits
         self.frame_time = None
         self.drawn_key = None  # what the last frame showed: a frame equal to it is not drawn again
-        self.face_moving = True  # the last face frame changed something: the next one is likely to as well
+        self.face_moving = True  # the last eyes or HUD frame changed something: the next one is likely to as well
         self.display_error_reported = False
         self._face_rects = None
 
@@ -598,7 +598,7 @@ class PanelApp:
         whole = (EYES, self.screen_state(), colour)
         parts = {'caption': caption, 'footer': (footer, alert), 'bars': voice_bar_heights(self.mood, now),
                  'eyes': self.eyes.signature()}
-        previous = self.drawn_key if isinstance(self.drawn_key, dict) and self.drawn_key['whole'] == whole \
+        previous = self.drawn_key if isinstance(self.drawn_key, dict) and self.drawn_key.get('whole') == whole \
             else None
         if previous is not None and all(previous[name] == value for name, value in parts.items()):
             self.face_moving = False
@@ -657,21 +657,32 @@ class PanelApp:
                        frame=self.frame_surface, frame_note=note, alert=self.link_alert())
 
     def draw_hud_screen(self) -> None:
+        """The HUD, drawn whole at every frame; presented whole only when the camera's image changed, otherwise
+        only its parts that changed (the radar's sweep, the voice bars, a gauge)."""
         mm = self.geometry.mm
         now = time.monotonic()
         area, stop_rect = self.face_area()
-        static = (HUD, area, self.screen_state())
-        full = self.drawn_key != static
+        screen = (HUD, area, self.screen_state())
         self.surface.fill(ui.FACE_BACKGROUND)
-        self.hud.draw(self.surface, area, self.hud_data(), now)
+        data = self.hud_data()
+        parts = self.hud.draw(self.surface, area, data, now)
         self.buttons = [self.stop_button(stop_rect)]
         self.draw_buttons()
         self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
-        if full:
+        previous = self.drawn_key if isinstance(self.drawn_key, dict) and self.drawn_key.get('screen') == screen \
+            else None
+        if previous is None:
             self.present_full()
-        else:
+            self.face_moving = True
+        elif previous['frame'] != self.frame_time:
             self.present_areas([area])
-        self.drawn_key = static
+            self.face_moving = True
+        else:
+            dirty = [rect for name, (rect, content) in parts.items() if previous['parts'].get(name) != (rect, content)]
+            if dirty:
+                self.present_areas(dirty)
+            self.face_moving = bool(dirty)
+        self.drawn_key = {'screen': screen, 'frame': self.frame_time, 'parts': parts}
 
     def draw_dark(self) -> None:
         """Asleep with the display off: one black frame, then nothing until it wakes up."""
@@ -1281,7 +1292,8 @@ class PanelApp:
         if mode == APP:
             return self.p['fps']
         if mode == HUD:
-            return self.p['hud_fps']
+            # with no camera and no lidar, the HUD can be still for a long time
+            return self.p['hud_fps'] if self.face_moving else self.p['face_idle_fps']
         if mode == EYES or self.screen.display_on:
             # slower while the eyes are still, at the cost of starting a blink or a glance up to 1/face_idle_fps late
             return self.p['face_fps'] if self.face_moving else self.p['face_idle_fps']

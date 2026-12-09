@@ -26,7 +26,8 @@ from panel import screen_modes  # noqa: E402
 from panel.eyes import (EyesAnimator, EyeSprites, MOODS, draw_eyes, eyes_dirty,  # noqa: E402
                         _clip_convex, _clip_half_plane)
 from panel.frames import FrameClient  # noqa: E402
-from panel.mood import MoodTracker, speech_level  # noqa: E402
+from panel.hud import HudData  # noqa: E402
+from panel.mood import Mood, MoodTracker, speech_level  # noqa: E402
 from panel.screen_modes import ScreenModes, EYES, HUD, APP, SLEEP  # noqa: E402
 from test_panel import make_app, FakeLink, ROBOT_STATUS, JETSON_STATUS, fake_subprocess  # noqa: E402,F401
 
@@ -453,6 +454,63 @@ def test_the_hud_draws_every_widget(robot_status):
     assert 'LIDAR · nearest 0.40 m' in drawn and 'person 0.80' in drawn and 'LISTENING' in drawn
     assert 'BATTERY' in drawn and 'JETSON CPU' in drawn
     assert any(text.startswith('ROLL') for text in drawn)
+
+
+def test_the_hud_presents_only_what_changed(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(panel_app.time, 'monotonic', lambda: now[0])
+    app = make_app(90, mode=HUD)
+    robot = dict(ROBOT, lidar={'sector_angle': 20, 'range': 2.0, 'distances': [None, 0.4] + [None] * 16})
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=robot))
+    camera = [None]
+    app.frames.latest = lambda: camera[0]
+    presented = []
+    monkeypatch.setattr(app, 'present_full', lambda: presented.append('full'))
+    monkeypatch.setattr(app, 'present_areas', lambda rects: presented.append(list(rects)))
+    area = app.face_area()[0]
+    parts = app.hud.part_rects(app.hud.layout(area))
+    assert all(area.contains(rect) for rect in parts.values())
+
+    app.draw()
+    app.draw()
+    assert presented == ['full'] and not app.face_moving  # nothing changed: nothing presented, a slower loop
+    now[0] += 0.1  # the radar's sweep turned
+    app.draw()
+    assert presented[-1] == [parts['radar']] and app.face_moving
+    frame = pygame.Surface(area.size)
+    camera[0] = (frame, 1.0)  # a camera frame: the whole HUD
+    app.draw()
+    assert presented[-1] == [area]
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=dict(robot, battery_voltage=7.0)))
+    app.draw()
+    assert presented[-1] == [parts['gauges']]
+
+
+def test_no_hud_part_is_cut_by_its_rect(monkeypatch):
+    """Each part is clipped to its rect, so that only the changed ones need presenting: with realistic data,
+    the clipping must cut nothing (a text wider than its part, a line out of its box)."""
+    app = make_app(90, mode=HUD)
+    robot = dict(ROBOT, mode='autonomous_vision', target='a rather long target name',
+                 vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.8, 'target_x': -0.9,
+                         'target_y': 0.9, 'age': 0.1},
+                 lidar={'sector_angle': 20, 'range': 2.0, 'distances': [0.25] * 18},
+                 attitude={'roll': 25.0, 'pitch': 12.0, 'yaw': 359.0})
+    mood = Mood('listening', 'LISTENING', bars='listening', level=1.0)
+    data = HudData(robot=robot, system={'cpu_percent': 100.0, 'temperature_c': 88.8}, jetson={'cpu_percent': 100.0},
+                   voice=voice('listening', 1.0), mood=mood, look=MOODS['surprised'], battery=(12.6, 100),
+                   frame_note='connection refused by the frame server', alert=('RDK X3 unreachable', ui.RED))
+    for rotation in (90, 0):
+        app = make_app(rotation, mode=HUD)
+        area = app.face_area()[0]
+        clipped, whole = pygame.Surface(app.logical), pygame.Surface(app.logical)
+        app.hud.draw(clipped, area, data, 0.0)
+        # the horizon stays in its box on purpose: tilted, its line would run over the gauges below
+        horizon = app.hud.part_rects(app.hud.layout(area))['horizon']
+        monkeypatch.setattr(app.hud, 'part_rects', lambda rects: dict(
+            {name: rects['area'] for name in ('title', 'eyes', 'gauges', 'vision', 'radar', 'voice', 'alert')},
+            horizon=horizon))
+        app.hud.draw(whole, area, data, 0.0)
+        assert pygame.image.tobytes(clipped, 'RGB') == pygame.image.tobytes(whole, 'RGB'), rotation
 
 
 def test_the_eyes_and_hud_buttons_choose_the_idle_display():

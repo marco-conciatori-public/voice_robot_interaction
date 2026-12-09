@@ -18,7 +18,7 @@ box of 340 x 250 with a gap of 120 between the two eyes, slanted by 16 degrees.
 import math
 import random
 from functools import lru_cache
-from dataclasses import dataclass, astuple, replace
+from dataclasses import dataclass, fields, replace
 
 import pygame
 
@@ -44,7 +44,13 @@ class Look:
     # screen (calm). lid_top is its height at the eye's middle.
     lid_tilt: float = 1.0
 
+    def values(self) -> tuple:
+        """The fields in order (dataclasses.astuple, without its deep copy: it runs a few times a frame)."""
+        return (self.lid_top, self.lid_bottom, self.pupil_x, self.pupil_y, self.pupil, self.scale, self.lid_tilt)
 
+
+assert [field.name for field in fields(Look)] == ['lid_top', 'lid_bottom', 'pupil_x', 'pupil_y', 'pupil', 'scale',
+                                                   'lid_tilt']
 MOODS = {
     'idle':      Look(0.12, 0.0, 0.0, 0.024, 0.256, 1.0, 1.0),
     'listening': Look(0.0, 0.0, 0.0, -0.016, 0.28, 1.06, 1.0),
@@ -119,8 +125,8 @@ class EyesAnimator:
 
         look_step = 1 - math.exp(-dt / _LOOK_TIME.get(mood, _LOOK_TIME_DEFAULT)) if dt > 0 else 0.0
         gaze_step = 1 - math.exp(-dt / gaze_time) if dt > 0 else 0.0
-        current = astuple(self.look)
-        wanted = astuple(target)
+        current = self.look.values()
+        wanted = target.values()
         steps = (look_step, look_step, gaze_step, gaze_step, look_step, look_step, look_step)
         self.look = Look(*(value + (goal - value) * step for value, goal, step in zip(current, wanted, steps)))
 
@@ -145,11 +151,11 @@ class EyesAnimator:
 
     def drawn_look(self) -> Look:
         """The look as drawn: rounded, so a change of less than about a pixel draws nothing new."""
-        return Look(*(round(value * _QUANTUM) / _QUANTUM for value in astuple(self.look)))
+        return Look(*(round(value * _QUANTUM) / _QUANTUM for value in self.look.values()))
 
     def signature(self) -> tuple:
         """Changes only when the eyes look different on the screen."""
-        return astuple(self.drawn_look()) + (round(self.squash, 2),)
+        return tuple(round(value * _QUANTUM) for value in self.look.values()) + (round(self.squash, 2),)
 
 
 # ---------------------------------------------------------------------- drawing

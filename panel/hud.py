@@ -11,6 +11,10 @@ it, after the design canvas "Mantis panel: fun ideas" (2 · HUD mode):
 - bottom: the voice, as bars that follow the microphone or the answer being spoken.
 
 Everything is sized in millimetres of the real screen (ui.Geometry), like the rest of the panel.
+
+Each part draws only inside its own rectangle and says what it drew (its content): on the same camera frame, a
+part whose content did not change looks the same as before, and panel_app presents only the parts that changed
+(rotating the whole HUD onto the display costs the Jetson ~13 ms a frame).
 """
 
 import math
@@ -25,6 +29,7 @@ from panel.mood import Mood
 _BAR_SHAPE = (10, 22, 34, 18, 40, 28, 44, 16, 30, 38, 20, 42, 26, 36, 14, 32, 40, 22, 28, 18, 34, 12, 24, 8)
 _GRID = (14, 30, 22)
 _DIM_LINE = (40, 80, 45)
+_RADAR_TEXT_WIDTH = 34  # mm, 'LIDAR · nearest 0.25 m'
 
 
 @dataclass
@@ -169,12 +174,35 @@ class Hud:
                                 max(mm(6), radar.top - mm(2) - gauges.bottom - mm(2)))
             gauge_columns = 2
         return {'area': area, 'pad': pad, 'eyes': eyes, 'title': title, 'gauges': gauges, 'radar': radar,
-                'vision': vision, 'centre': centre, 'voice': voice, 'gauge_columns': gauge_columns}
+                'vision': vision, 'centre': centre, 'voice': voice, 'gauge_columns': gauge_columns,
+                'alert_y': area.bottom - pad - mm(14)}
+
+    def part_rects(self, rects: dict) -> dict:
+        """Where each part may draw, its texts included (it is clipped to it)."""
+        mm = self.geometry.mm
+        area, title, vision, radar = rects['area'], rects['title'], rects['vision'], rects['radar']
+        alert = pygame.Rect(area.left, 0, area.width, mm(7))
+        alert.centery = rects['alert_y']
+        parts = {
+            'title': pygame.Rect(title.left, title.top - mm(1), title.width, title.height + mm(2)),
+            'eyes': rects['eyes'],
+            'horizon': rects['centre'],
+            'gauges': rects['gauges'],
+            # the label above the box, the target below it
+            'vision': pygame.Rect(vision.left, vision.top - mm(3.5), vision.width + mm(6), vision.height + mm(7.5)),
+            # the nearest obstacle below the radar, wider than it
+            'radar': pygame.Rect(radar.left, radar.top, max(radar.width, _RADAR_TEXT_WIDTH * mm(1)),
+                                 radar.height + mm(4.5)),
+            'voice': rects['voice'],
+            'alert': alert,
+        }
+        return {name: rect.clip(area) for name, rect in parts.items()}
 
     # ------------------------------------------------------------------ drawing
 
-    def draw(self, surface, area, data: HudData, now: float) -> None:
-        mm = self.geometry.mm
+    def draw(self, surface, area, data: HudData, now: float) -> dict:
+        """Draw the HUD in area. Returns {part: (rect, content)}: on the same camera frame (data.frame), a part
+        whose rect and content are the same as in the previous frame looks the same."""
         rects = self.layout(area)
         area = rects['area']
         previous_clip = surface.get_clip()
@@ -186,17 +214,28 @@ class Hud:
         else:
             self.draw_grid(surface, area)
         self.draw_corners(surface, area)
-        self.draw_title(surface, rects['title'], data)
-        self.draw_mini_eyes(surface, rects['eyes'], data)
-        self.draw_horizon(surface, rects['centre'], get(data.robot, 'attitude'))
-        self.draw_gauges(surface, rects['gauges'], rects['gauge_columns'], data)
-        self.draw_vision(surface, rects['vision'], data.robot)
-        self.draw_radar(surface, rects['radar'], data.robot, now)
-        self.draw_voice(surface, rects['voice'], data, now)
-        if data.alert is not None:
-            self.text.draw(surface, self.font, data.alert[0], data.alert[1],
-                           (area.centerx, area.bottom - rects['pad'] - mm(14)), 'centre')
+        bounds = self.part_rects(rects)
+        drawers = {
+            'title': lambda: self.draw_title(surface, rects['title'], data),
+            'eyes': lambda: self.draw_mini_eyes(surface, rects['eyes'], data),
+            'horizon': lambda: self.draw_horizon(surface, rects['centre'], get(data.robot, 'attitude')),
+            'gauges': lambda: self.draw_gauges(surface, rects['gauges'], rects['gauge_columns'], data),
+            'vision': lambda: self.draw_vision(surface, rects['vision'], data.robot),
+            'radar': lambda: self.draw_radar(surface, rects['radar'], data.robot, now),
+            'voice': lambda: self.draw_voice(surface, rects['voice'], data, now),
+            'alert': lambda: self.draw_alert(surface, (area.centerx, rects['alert_y']), data.alert),
+        }
+        parts = {}
+        for name, drawer in drawers.items():
+            surface.set_clip(bounds[name])
+            parts[name] = (bounds[name], drawer())
         surface.set_clip(previous_clip)
+        return parts
+
+    def draw_alert(self, surface, centre, alert):
+        if alert is not None:
+            self.text.draw(surface, self.font, alert[0], alert[1], centre, 'centre')
+        return alert
 
     def draw_grid(self, surface, area) -> None:
         surface.fill(ui.FACE_BACKGROUND, area)
@@ -217,7 +256,7 @@ class Hud:
             pygame.draw.line(surface, colour, (corner_x, corner_y), (corner_x + dx * arm, corner_y), width)
             pygame.draw.line(surface, colour, (corner_x, corner_y), (corner_x, corner_y + dy * arm), width)
 
-    def draw_title(self, surface, rect, data: HudData) -> None:
+    def draw_title(self, surface, rect, data: HudData):
         mm = self.geometry.mm
         robot = data.robot
         self.text.draw(surface, self.big_font, 'MANTIS', self.colour, (rect.left, rect.top + mm(2.6)),
@@ -234,16 +273,18 @@ class Hud:
         self.text.draw(surface, self.mono, line, ui.FACE_TEXT, (rect.left, rect.top + mm(6.6)), max_width=rect.width)
         self.text.draw(surface, self.mono_small, f'ARM CAMERA · {data.frame_note}', ui.FACE_DIM,
                        (rect.left, rect.top + mm(9.8)), max_width=rect.width)
+        return line, data.frame_note
 
-    def draw_mini_eyes(self, surface, rect, data: HudData) -> None:
+    def draw_mini_eyes(self, surface, rect, data: HudData):
         if data.look is None:
-            return
+            return None
         pygame.draw.rect(surface, ui.FACE_BACKGROUND, rect, border_radius=self.geometry.mm(1.5))
         colour = ui.GREY if data.mood is not None and data.mood.name == 'offline' else self.colour
         draw_eyes(surface, rect.inflate(-self.geometry.mm(1.5), -self.geometry.mm(1)), data.look, data.squash,
                   colour, ui.FACE_BACKGROUND, self.sprites, glow=False)
+        return data.look, round(data.squash, 2), colour
 
-    def draw_horizon(self, surface, rect, attitude) -> None:
+    def draw_horizon(self, surface, rect, attitude):
         mm = self.geometry.mm
         centre = rect.center
         colour = self.colour
@@ -258,7 +299,7 @@ class Hud:
         if not isinstance(attitude, dict):
             self.text.draw(surface, self.mono_small, 'IMU --', ui.FACE_DIM,
                            (rect.left, centre[1] - radius - mm(3)))
-            return
+            return None
         roll = float(attitude.get('roll') or 0.0)
         pitch = float(attitude.get('pitch') or 0.0)
         yaw = attitude.get('yaw')
@@ -283,6 +324,7 @@ class Hud:
         if yaw is not None:
             self.text.draw(surface, self.mono_small, f'HDG {float(yaw) % 360:03.0f}°', colour,
                            (centre[0], centre[1] + radius + mm(3.5)), 'centre', max_width=rect.width)
+        return roll, pitch, yaw
 
     def gauge_values(self, data: HudData) -> list:
         """(value text, label, fraction 0-1 or None, colour) of each gauge."""
@@ -303,7 +345,7 @@ class Hud:
                 gauges.append((f'{value:.0f}{unit}', label, value / top, level_colour(value / top)))
         return gauges
 
-    def draw_gauges(self, surface, rect, columns: int, data: HudData) -> None:
+    def draw_gauges(self, surface, rect, columns: int, data: HudData):
         mm = self.geometry.mm
         gauges = self.gauge_values(data)
         rows = -(-len(gauges) // columns)
@@ -319,12 +361,13 @@ class Hud:
                            max_width=cell.right - x)
             self.text.draw(surface, self.mono_small, label, ui.FACE_DIM, (x, cell.centery + mm(1.8)),
                            max_width=cell.right - x)
+        return tuple(gauges)
 
-    def draw_vision(self, surface, rect, robot) -> None:
+    def draw_vision(self, surface, rect, robot):
         mm = self.geometry.mm
         vision = get(robot, 'vision')
         if not isinstance(vision, dict):
-            return
+            return None
         pygame.draw.rect(surface, ui.FACE_BACKGROUND, rect)
         pygame.draw.rect(surface, _DIM_LINE, rect, 1)
         centre = rect.center
@@ -332,13 +375,14 @@ class Hud:
         pygame.draw.line(surface, _DIM_LINE, (centre[0], centre[1] - mm(1)), (centre[0], centre[1] + mm(1)))
         target = robot.get('target') or 'target'
         state = str(vision.get('state') or '').replace('_', ' ')
-        seen = vision.get('num_targets') and vision.get('target_x') is not None and (vision.get('age') or 0) < 1.5
+        seen = bool(vision.get('num_targets') and vision.get('target_x') is not None and (vision.get('age') or 0) < 1.5)
+        box_centre = None
         if seen:
             # target_x > 0: left in the camera's image (robot_link/panel.py); the box shows the image as it is
             x = centre[0] - float(vision['target_x']) * rect.width / 2
             y = centre[1] + float(vision.get('target_y') or 0.0) * rect.height / 2
             box = pygame.Rect(0, 0, rect.width // 4, rect.height // 3)
-            box.center = (int(x), int(y))
+            box.center = box_centre = (int(x), int(y))
             arm, width = mm(1.2), max(2, mm(0.25))
             for corner_x, corner_y, dx, dy in ((box.left, box.top, 1, 1), (box.right, box.top, -1, 1),
                                               (box.left, box.bottom, 1, -1), (box.right, box.bottom, -1, -1)):
@@ -353,8 +397,9 @@ class Hud:
         self.text.draw(surface, self.mono_small, 'VISION', ui.FACE_DIM, (rect.left, rect.top - mm(1.6)))
         self.text.draw(surface, self.mono_small, text, colour, (rect.left, rect.bottom + mm(1.8)),
                        max_width=rect.width + mm(6))
+        return box_centre, text
 
-    def draw_radar(self, surface, rect, robot, now: float) -> None:
+    def draw_radar(self, surface, rect, robot, now: float):
         mm = self.geometry.mm
         centre = rect.center
         radius = rect.width // 2
@@ -370,11 +415,13 @@ class Hud:
             state = get(robot, 'lidar_listener')
             text = 'LIDAR off' if state in (None, 'inactive') else 'LIDAR starting' if state == 'processing' \
                 else 'LIDAR no data'
-            self.text.draw(surface, self.mono_small, text, ui.FACE_DIM, (rect.left, rect.bottom + mm(2)))
-            return
+            self.text.draw(surface, self.mono_small, text, ui.FACE_DIM, (rect.left, rect.bottom + mm(2)),
+                           max_width=_RADAR_TEXT_WIDTH * mm(1))
+            return text
         # sweep: decoration, it says the lidar is running
+        sweep = round((now / 3.0) % 1.0, 3)
         for trail in range(6):
-            angle = 2 * math.pi * ((now / 3.0) % 1.0) - trail * 0.09
+            angle = 2 * math.pi * sweep - trail * 0.09
             shade = tuple(channel * (6 - trail) // 8 for channel in self.colour)
             end = (centre[0] + math.sin(angle) * (radius - 2), centre[1] - math.cos(angle) * (radius - 2))
             pygame.draw.line(surface, shade, centre, end, 2 if trail == 0 else 1)
@@ -393,9 +440,11 @@ class Hud:
             colour = ui.RED if distance < 0.3 else ui.AMBER if distance < 0.6 else self.colour
             pygame.draw.circle(surface, colour, (int(point[0]), int(point[1])), mm(0.6))
         text = 'LIDAR · clear' if nearest is None else f'LIDAR · nearest {nearest:.2f} m'
-        self.text.draw(surface, self.mono_small, text, ui.FACE_TEXT, (rect.left, rect.bottom + mm(2)))
+        self.text.draw(surface, self.mono_small, text, ui.FACE_TEXT, (rect.left, rect.bottom + mm(2)),
+                       max_width=_RADAR_TEXT_WIDTH * mm(1))
+        return sweep, tuple(lidar.get('distances') or ()), sector_angle, reach, text
 
-    def draw_voice(self, surface, rect, data: HudData, now: float) -> None:
+    def draw_voice(self, surface, rect, data: HudData, now: float):
         mm = self.geometry.mm
         mood, voice = data.mood, data.voice
         heights = voice_bar_heights(mood, now)
@@ -414,6 +463,7 @@ class Hud:
             text_colour = ui.FACE_TEXT if state != 'idle' else ui.FACE_DIM
         self.text.draw(surface, self.mono_small, text, text_colour, (rect.centerx, rect.bottom - mm(1.5)), 'centre',
                        max_width=rect.width)
+        return heights, colour, text, text_colour
 
 
 def get(dictionary, *keys):
