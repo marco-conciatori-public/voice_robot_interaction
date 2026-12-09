@@ -87,6 +87,8 @@ class VoiceActivity:
         duration = len(pcm_bytes) / 2 / self.speaker_sample_rate
         now = time.time()
         with self._lock:
+            # also pruned here: snapshot() runs only while a panel is connected
+            self._speech = [clip for clip in self._speech if clip['end'] + SPEECH_KEEP > now]
             start = max([now] + [clip['end'] for clip in self._speech])
             self._speech.append({'start': start, 'interval': LEVEL_INTERVAL, 'levels': levels,
                                  'end': start + duration})

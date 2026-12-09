@@ -95,6 +95,16 @@ def test_ended_clips_are_dropped(monkeypatch):
     assert activity.snapshot()['speech'] == []
 
 
+def test_ended_clips_are_dropped_without_a_panel_too(monkeypatch):
+    activity, _, _ = make_activity()
+    now = [time.time()]
+    monkeypatch.setattr(voice_activity.time, 'time', lambda: now[0])
+    for _ in range(50):  # nobody calls snapshot(): no panel connected
+        activity.speech_sent(tone(0.1, 5000))
+        now[0] += 0.1 + voice_activity.SPEECH_KEEP + 0.1
+    assert len(activity._speech) == 1
+
+
 def test_mic_level_only_while_listening():
     activity, led, _ = make_activity()
     led.recording_started()
