@@ -40,5 +40,7 @@ dies there.
   ~0.5 GB of shared GPU RAM) and writes the autostart entry for `session_start.sh`.
 - `session_start.sh`: runs at every desktop login; keeps the screen on and starts the `robot_panel` user
   service (under Openbox `graphical-session.target` never starts it on its own).
-- `install_panel_service.sh`: installs/enables `robot_panel.service` (systemd user unit for the touch panel).
-- `start_main_thread_terminal.sh` / `start_main_thread_background.sh`: launch `main_thread.py` in the venv.
+- `install_services.sh`: installs/enables the systemd user units `robot_main.service` (main program) and
+  `robot_panel.service` (touch panel), and removes the old autostart entry of the main program.
+- `start_main_thread_background.sh`: launches `main_thread.py` in the venv; what `robot_main` runs.
+- `start_main_thread_terminal.sh`: the same in a terminal window, by hand, with `robot_main` stopped.

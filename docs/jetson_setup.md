@@ -170,18 +170,19 @@ python scripts/camera_preview.py                   # arm camera
 python panel/panel_app.py                          # touch panel, from the desktop (it needs the X server)
 bash scripts/start_main_thread_terminal.sh         # main program, log in output/main_thread.log
 ```
+(Once installed as a service, section 7, stop it first, `systemctl --user stop robot_main`, before running
+the main program by hand.)
 Voice interaction uses the Gemini free tier (about 20 requests a day): one short voice test is enough.
 
 ## 7. Start at boot
 
 The desktop logs in automatically (check under Settings > Users) and Startup Applications starts the
 programs (each entry is a `.desktop` file in `~/.config/autostart/`, which can also be written by hand,
-e.g. `robot_main_thread.desktop` with `Exec=bash /home/jetson/GIT/voice_robot_interaction/scripts/start_main_thread_terminal.sh`).
+e.g. `change_resolution.desktop` with `Exec=bash /home/jetson/GIT/voice_robot_interaction/scripts/change_resolution.sh`).
 Add:
 
 | Name | Command |
 |------|---------|
-| Robot main thread | `bash /home/jetson/GIT/voice_robot_interaction/scripts/start_main_thread_terminal.sh` |
 | Change resolution | `bash /home/jetson/GIT/voice_robot_interaction/scripts/change_resolution.sh` |
 
 `scripts/change_resolution.sh` makes the desktop 1920x1080 for VNC when no screen is attached (otherwise it
@@ -189,15 +190,22 @@ starts at 640x480). With a screen connected, such as the touch panel, it does no
 login. It only looks at login: after unplugging the screen, run it again by hand (over SSH:
 `DISPLAY=:0 bash ~/GIT/voice_robot_interaction/scripts/change_resolution.sh`); after plugging one in, reboot.
 
-The touch panel is not a Startup Applications entry but a systemd user service, `robot_panel`
-(`scripts/robot_panel.service`): it starts with the desktop session and is restarted if it crashes. Install it
-once, as the `jetson` user (no sudo):
+The main program and the touch panel are not Startup Applications entries but systemd user services:
+`robot_main` (`scripts/robot_main.service`, `main_thread.py`, like the RDK X3's `robot_control`) starts with
+the user's systemd at login, `robot_panel` (`scripts/robot_panel.service`) with the desktop session. Both are
+restarted if they crash; the panel's Restart app restarts `robot_main` (with the RDK X3 main app). Install
+them once, as the `jetson` user (no sudo); it also removes the old `robot_main_thread.desktop` entry, which
+ran the main program in a terminal:
 
 ```bash
-bash ~/GIT/voice_robot_interaction/scripts/install_panel_service.sh
-systemctl --user status robot_panel          # restart / stop / start
+bash ~/GIT/voice_robot_interaction/scripts/install_services.sh
+systemctl --user status robot_main           # restart / stop / start; robot_panel likewise
+journalctl --user-unit robot_main -f         # live output, also in output/main_thread.log (previous run: .log.1)
 journalctl --user-unit robot_panel -f        # live output, also in output/panel_app.log
 ```
+
+`robot_main` stops retrying after 5 crashes in 5 minutes; Restart app on the panel, or
+`systemctl --user reset-failed robot_main && systemctl --user start robot_main`, starts it again.
 
 It starts the panel only when a screen is connected at login, so without the screen the VNC desktop stays
 usable; after plugging the screen in, reboot or `systemctl --user start robot_panel`. Over SSH, `systemctl
@@ -216,10 +224,9 @@ It keeps gdm3 and the automatic login, and only changes the session. It adds
 `~/.config/autostart/robot_session_start.desktop` (`scripts/session_start.sh`), which does what Unity did
 for the robot: keeps the screen from blanking and starts `robot_panel` (Openbox does not start
 `graphical-session.target`). It also hides the tray applets (Wi-Fi, Bluetooth, printer, clipboard, input
-method) under Openbox, which has no tray. The other autostart entries (main program, resolution, VNC) run
-as before.
+method) under Openbox, which has no tray. The other autostart entries (resolution, VNC) run as before.
 
-Over VNC without the screen attached, the desktop is a plain background with the main program's terminal:
+Over VNC without the screen attached, the desktop is a plain background:
 right-click it for the Openbox menu (terminal), Alt+Tab switches windows, Wi-Fi is `nmcli` or
 `nm-connection-editor`. Back to Unity: see the top of the script.
 
