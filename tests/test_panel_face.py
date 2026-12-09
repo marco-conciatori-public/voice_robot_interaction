@@ -477,6 +477,21 @@ def test_the_hud_draws_every_widget(robot_status):
     assert any(text.startswith('ROLL') for text in drawn)
 
 
+def test_a_small_negative_tilt_reads_zero_not_minus_zero():
+    app = make_app(90, mode=HUD)
+    drawn = []
+    original = app.hud.text.draw
+
+    def spy(surface, font, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(surface, font, text, *args, **kwargs)
+
+    app.hud.text.draw = spy
+    app.hud.draw_horizon(pygame.Surface(app.logical), pygame.Rect(0, 0, 600, 400),
+                         {'roll': -0.4, 'pitch': 1.6, 'yaw': 10.0})
+    assert 'ROLL +0° · PITCH +2°' in drawn
+
+
 def test_the_hud_presents_only_what_changed(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(panel_app.time, 'monotonic', lambda: now[0])

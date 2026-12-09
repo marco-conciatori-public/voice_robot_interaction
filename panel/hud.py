@@ -319,7 +319,7 @@ class Hud:
             start = (middle[0] - direction[0] * length, middle[1] - direction[1] * length)
             end = (middle[0] + direction[0] * length, middle[1] + direction[1] * length)
             pygame.draw.line(surface, shade, start, end, line_width)
-        self.text.draw(surface, self.mono_small, f'ROLL {roll:+.0f}° · PITCH {pitch:+.0f}°', colour,
+        self.text.draw(surface, self.mono_small, f'ROLL {round(roll):+d}° · PITCH {round(pitch):+d}°', colour,
                        (centre[0], centre[1] - radius - mm(3.5)), 'centre', max_width=rect.width)
         if yaw is not None:
             self.text.draw(surface, self.mono_small, f'HDG {float(yaw) % 360:03.0f}°', colour,
