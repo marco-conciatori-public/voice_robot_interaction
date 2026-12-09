@@ -979,8 +979,9 @@ class PanelApp:
         for interface, address in sorted((get(system, 'ips') or {}).items()):
             rdk_x3.append((interface, address))
         tailscale = get(system, 'tailscale')
-        rdk_x3.append(('Tailscale', UNKNOWN if not tailscale else
-                       ', '.join([str(tailscale.get('state'))] + list(tailscale.get('ips') or []))))
+        # IPv4 only: the IPv6 address is long enough to squeeze the robot's column, and rarely needed
+        ipv4 = [str(address) for address in (get(tailscale, 'ips') or []) if ':' not in str(address)]
+        rdk_x3.append(('Tailscale', UNKNOWN if not tailscale else ', '.join([str(tailscale.get('state'))] + ipv4)))
         main_app = get(system, 'main_app')
         if main_app:
             restarts = main_app.get('restarts')

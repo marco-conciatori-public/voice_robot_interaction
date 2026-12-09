@@ -608,6 +608,27 @@ def test_landscape_status_shows_the_model_on_two_lines_and_every_row():
     assert 'Controllers' in drawn and 'Link' in drawn  # the extra line pushes no row off the page
 
 
+def test_a_tailscale_ipv6_address_does_not_squeeze_the_robot_column():
+    app = make_app(90)
+    app.tab = panel_app.TAB_STATUS
+    system = dict(SYSTEM_STATUS, tailscale={'state': 'Running',
+                                            'ips': ['100.70.196.68', 'fd7a:115c:a1e0::6a01:c444']})
+    app.sup_link = FakeLink('supervisor', system)
+    drawn = []
+    original = panel_app.ui.draw_text
+
+    def spy(surface, font, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(surface, font, text, *args, **kwargs)
+
+    panel_app.ui.draw_text = spy
+    try:
+        app.draw()
+    finally:
+        panel_app.ui.draw_text = original
+    assert 'Running, 100.70.196.68' in drawn and 'user_controlled' in drawn
+
+
 def test_split_in_two():
     pygame.font.init()
     font = pygame.font.Font(None, 30)
