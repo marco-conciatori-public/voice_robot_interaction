@@ -17,6 +17,7 @@ box of 340 x 250 with a gap of 120 between the two eyes, slanted by 16 degrees.
 
 import math
 import random
+from functools import lru_cache
 from dataclasses import dataclass, astuple, replace
 
 import pygame
@@ -193,11 +194,17 @@ def _clip_convex(points: list, clip: list) -> list:
     """The part of a polygon inside the convex polygon clip (either winding)."""
     area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(clip, clip[1:] + clip[:1]))
     sign = 1 if area > 0 else -1
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    corners = ((min(xs), min(ys)), (max(xs), min(ys)), (max(xs), max(ys)), (min(xs), max(ys)))
     for (x0, y0), (x1, y1) in zip(clip, clip[1:] + clip[:1]):
         if len(points) < 3:
             return []
         a, b = -(y1 - y0) * sign, (x1 - x0) * sign
-        points = _clip_half_plane(points, a, b, -(a * x0 + b * y0))
+        c = -(a * x0 + b * y0)
+        # an edge the polygon's bounding box lies wholly inside of cuts nothing: most of them, for a pupil
+        if all(a * x + b * y + c >= 0 for x, y in corners):
+            continue
+        points = _clip_half_plane(points, a, b, c)
     return points
 
 
@@ -215,50 +222,60 @@ def _bounding_rect(points: list, grow: int = 2):
 
 
 class EyeSprites:
-    """The glow behind a pair of eyes, made once for a size, colour and brightness: the background of the eyes'
-    rectangle with both glows, and the eye shapes cut out of it (lids show the background, not the glow)."""
+    """The glow behind a pair of eyes: the blurred light of each eye, made once for a size (~20 ms on the Jetson),
+    and the background of the eyes' rectangle with both glows at a brightness (a few ms)."""
 
-    def __init__(self, max_entries: int = 24):
+    def __init__(self, max_entries: int = 16):
         self.max_entries = max_entries
-        self._cache = {}
+        self._lights = {}
+        self._layers = {}
+
+    def _cached(self, cache: dict, key, make):
+        value = cache.get(key)
+        if value is None:
+            if len(cache) >= self.max_entries:
+                cache.pop(next(iter(cache)))
+            value = make()
+            cache[key] = value
+        return value
+
+    def light(self, width: int, height: int, mirrored: bool, angle: float, margin: int, colour):
+        """The glow of one eye at full brightness, slanted, on black (to be added to the background)."""
+        def make():
+            size = (width + 2 * margin, height + 2 * margin)
+            light = pygame.Surface(size)
+            light.fill((0, 0, 0))
+            pygame.draw.polygon(light, colour, [(x + margin, y + margin) for x, y in _shape(width, height, mirrored)])
+            # a cheap blur: down to an eighth and back up, twice
+            for _ in range(2):
+                small = pygame.transform.smoothscale(light, (max(1, size[0] // 8), max(1, size[1] // 8)))
+                light = pygame.transform.smoothscale(small, size)
+            light.fill((110, 110, 110), special_flags=pygame.BLEND_RGB_MULT)
+            return pygame.transform.rotate(light, -angle)
+        return self._cached(self._lights, (width, height, mirrored, angle, margin, tuple(colour)), make)
 
     def layer(self, size: tuple, eyes: list, margin: int, colour, background, brightness: float):
-        """eyes: (centre, width, height, mirrored, angle) of each eye, centres relative to the layer."""
-        key = (size, tuple(eyes), margin, tuple(colour), tuple(background), brightness)
-        layer = self._cache.get(key)
-        if layer is None:
-            if len(self._cache) >= self.max_entries:
-                self._cache.pop(next(iter(self._cache)))
-            layer = self._make(size, eyes, margin, colour, background, brightness)
-            self._cache[key] = layer
-        return layer
-
-    @staticmethod
-    def _make(size, eyes, margin, colour, background, brightness):
-        layer = pygame.Surface(size)
-        layer.fill(background)
-        for centre, width, height, mirrored, angle in eyes:
-            outline = [(x + margin, y + margin) for x, y in _shape(width, height, mirrored)]
+        """The eyes' rectangle: background and glows. eyes: (centre in the rectangle, width, height, mirrored,
+        angle) of each eye."""
+        def make():
+            layer = pygame.Surface(size)
+            layer.fill(background)
             if brightness > 0.02:
-                light_size = (width + 2 * margin, height + 2 * margin)
-                light = pygame.Surface(light_size)
-                light.fill((0, 0, 0))
-                pygame.draw.polygon(light, colour, outline)
-                # a cheap blur: down to an eighth and back up, twice
-                for _ in range(2):
-                    small = pygame.transform.smoothscale(light, (max(1, light_size[0] // 8),
-                                                                 max(1, light_size[1] // 8)))
-                    light = pygame.transform.smoothscale(small, light_size)
-                level = int(110 * brightness)
-                light.fill((level, level, level), special_flags=pygame.BLEND_RGB_MULT)
-                light = pygame.transform.rotate(light, -angle)
-                layer.blit(light, light.get_rect(center=centre), special_flags=pygame.BLEND_RGB_ADD)
-            pygame.draw.polygon(layer, background, _place(_shape_centred(width, height, mirrored), 1.0, angle, centre))
-        return layer
+                for centre, width, height, mirrored, angle in eyes:
+                    light = self.light(width, height, mirrored, angle, margin, colour)
+                    if brightness < 0.99:
+                        light = light.copy()
+                        level = int(255 * brightness)
+                        light.fill((level, level, level), special_flags=pygame.BLEND_RGB_MULT)
+                    layer.blit(light, light.get_rect(center=centre), special_flags=pygame.BLEND_RGB_ADD)
+            return layer
+        key = (size, tuple(eyes), margin, tuple(colour), tuple(background), brightness)
+        return self._cached(self._layers, key, make)
 
 
-def _shape_centred(width, height, mirrored) -> list:
-    return [(x - width / 2, y - height / 2) for x, y in _shape(width, height, mirrored)]
+@lru_cache(maxsize=64)
+def _shape_centred(width, height, mirrored) -> tuple:
+    return tuple((x - width / 2, y - height / 2) for x, y in _shape(width, height, mirrored))
 
 
 def _place(points: list, squash: float, angle: float, centre) -> list:
@@ -295,6 +312,10 @@ def draw_eyes(surface, rect, look: Look, squash: float, colour, background, spri
     margin = int(GLOW * unit)
     # the glow goes out as the eyes close
     brightness = round(max(0.0, min(1.0, (0.95 - look.lid_top) / 0.45)), 1) if glow else 0.0
+    # the glow is made for sizes a few percent apart: made again at every step of a change of size, it would
+    # stutter (the eye's own outline is cut out of it at every frame, so it fits whatever the size)
+    glow_scale = round(look.scale / 0.04) * 0.04
+    glow_size = (max(4, int(EYE_WIDTH * unit * glow_scale)), max(3, int(EYE_HEIGHT * unit * glow_scale)))
     eyes = []
     for side in (-1, 1):
         angle = SLANT if side < 0 else -SLANT  # clockwise on the screen for the left eye
@@ -304,15 +325,15 @@ def draw_eyes(surface, rect, look: Look, squash: float, colour, background, spri
     previous_clip = surface.get_clip()
     surface.set_clip(rect if previous_clip is None else rect.clip(previous_clip))
     if glow:
-        local = [((centre[0] - rect.left, centre[1] - rect.top), w, h, mirrored, angle)
-                 for centre, w, h, mirrored, angle in eyes]
+        local = tuple(((centre[0] - rect.left, centre[1] - rect.top), glow_size[0], glow_size[1], mirrored, angle)
+                      for centre, _, _, mirrored, angle in eyes)
         surface.blit(sprites.layer(rect.size, local, margin, colour, background, brightness), rect)
-        layer_key = (rect.size, tuple(local), brightness, tuple(colour))
+        layer_key = (rect.size, local, brightness, tuple(colour))
     drawn = {'layer': layer_key, 'shape': (width, height, look.lid_top, look.lid_bottom, look.lid_tilt, squash),
              'eyes': [], 'pupils': []}
     for centre, w, h, mirrored, angle in eyes:
         radians = math.radians(angle)
-        outline = _shape_centred(w, h, mirrored)
+        outline = list(_shape_centred(w, h, mirrored))
         visible = outline
         if look.lid_top > 0.002:
             # the lid's edge through its height at the eye's middle, turned against the eye's slant by lid_tilt
@@ -327,7 +348,16 @@ def draw_eyes(surface, rect, look: Look, squash: float, colour, background, spri
         pupil = _clip_convex(_ellipse(pupil_x, pupil_y, radius, radius, 28), visible) if len(visible) >= 3 else []
         lower = []
         if look.lid_bottom > 0.002 and len(visible) >= 3:
-            lower = _clip_convex(_ellipse(0, h / 2, 0.7 * w, look.lid_bottom * h, 40), visible)
+            # the lower lid: the top of an ellipse wider than the eye, over the eye's width only (the rest is
+            # outside it, and cheaper not to clip)
+            lid = look.lid_bottom * h
+            arc = [(0.7 * w * math.cos(math.pi * (1 + index / 24)), h / 2 + lid * math.sin(math.pi * (1 + index / 24)))
+                   for index in range(25)]
+            arc = [(x, y) for x, y in arc if abs(x) <= w / 2 + 2]
+            lower = _clip_convex(arc + [(w / 2 + 2, h / 2 + 2), (-w / 2 - 2, h / 2 + 2)], visible)
+        if glow:
+            # the glow does not show inside the eye: where the lids are, the background does
+            pygame.draw.polygon(surface, background, _place(outline, 1.0, angle, centre))
         if len(visible) >= 3:
             pygame.draw.polygon(surface, colour, _place(visible, squash, angle, centre))
         for part in (lower, pupil):
