@@ -1,0 +1,127 @@
+"""
+Which mood the touch panel's face shows, from what the two main programs report (robot_link/panel.py: the RDK X3
+main app's MSG_STATUS 'robot', the Jetson main program's MSG_JETSON_APP_STATUS 'voice').
+
+From the most to the least important:
+  asleep     the robot is shutting down
+  offline    the RDK X3 main app cannot be reached: nothing else is known
+  listening  push-to-talk held (the microphone's level pulses the pupils and the bars)
+  speaking   an answer is playing (its loudness, followed in step with the voice)
+  happy      the vision target was just reached
+  surprised  the lidar is holding the robot back from an obstacle
+  thinking   a question is waiting for its answer
+  tracking   the vision mode sees its target: the pupils follow it
+  searching  the vision mode does not see it: the eyes look left and right
+  sleepy     battery low, or nothing has happened for a while (the screen sleeps soon)
+  idle       blinks and glances around
+"""
+
+import time
+from dataclasses import dataclass
+
+TRACKING_MAX_AGE = 1.5  # seconds: an older detection no longer counts as seeing the target
+
+
+@dataclass
+class Mood:
+    name: str
+    caption: str = ''      # shown over the eyes; '' for none
+    gaze: tuple = None     # (x, y) in -1..1, + = right / down on the screen: where the pupils look; None = the mood's
+    level: float = 0.0     # 0-1 loudness of the voice
+    bars: str = None       # voice bars to show: 'listening', 'speaking' or None
+
+
+def speech_level(voice, wall_time: float, latency: float):
+    """(playing, 0-1 loudness) of the answer being spoken at wall_time (the Jetson's clock: the panel runs there).
+    latency: seconds between a clip being sent and its sound coming out of the RDK X3's speaker."""
+    for clip in (voice or {}).get('speech') or []:
+        try:
+            index = int((wall_time - latency - clip['start']) / clip['interval'])
+        except (KeyError, TypeError, ZeroDivisionError):
+            continue
+        levels = clip.get('levels') or []
+        if 0 <= index < len(levels):
+            return True, levels[index] / 100
+    return False, 0.0
+
+
+class MoodTracker:
+    """Chooses the mood, remembering the events that last longer than the status that reported them (a target
+    reached is a moment; the face stays happy for happy_time)."""
+
+    def __init__(self, happy_time: float = 3.0, surprised_time: float = 1.5, mirror_target: bool = False,
+                 speech_latency: float = 0.25):
+        self.happy_time = happy_time
+        self.surprised_time = surprised_time
+        self.mirror_target = mirror_target
+        self.speech_latency = speech_latency
+        self._reached_count = None
+        self._happy_until = 0.0
+        self._obstacle = False
+        self._surprised_until = 0.0
+
+    def choose(self, now: float, robot, voice, battery_percent=None, idle_for: float = 0.0,
+               sleepy_after: float = None, shutting_down: bool = False, offline_text: str = 'MAIN APP DOWN',
+               wall_time: float = None) -> Mood:
+        """
+        :param now: time.monotonic().
+        :param robot: the 'robot' dict of the RDK X3 status, None while the main app is unreachable.
+        :param voice: the 'voice' dict of the Jetson main program's status, None while it is unreachable.
+        :param battery_percent: 0-100, None if unknown.
+        :param idle_for: seconds since anything happened (touch, command, movement, voice).
+        :param sleepy_after: idle_for from which the eyes get heavy (before the screen sleeps); None = never.
+        :param wall_time: time.time() (the speech clips are timed with it); default now.
+        """
+        wall_time = time.time() if wall_time is None else wall_time
+        if shutting_down:
+            return Mood('asleep', 'SHUTTING DOWN')
+        if robot is None:
+            self._reached_count = None
+            return Mood('offline', offline_text)
+
+        # events: a new target reached, an obstacle that starts holding the robot back
+        reached = robot.get('target_reached_count')
+        if isinstance(reached, int):
+            if self._reached_count is not None and reached > self._reached_count:
+                self._happy_until = now + self.happy_time
+            self._reached_count = reached
+        obstacle = bool(robot.get('obstacle_stop'))
+        if obstacle and not self._obstacle:
+            self._surprised_until = now + self.surprised_time
+        self._obstacle = obstacle
+
+        voice = voice if isinstance(voice, dict) and voice.get('enabled', True) else None
+        voice_state = (voice or {}).get('state')
+        if voice_state == 'listening':
+            return Mood('listening', 'LISTENING', level=float(voice.get('mic_level') or 0.0), bars='listening')
+        playing, level = speech_level(voice, wall_time, self.speech_latency)
+        if playing:
+            return Mood('speaking', '', level=level, bars='speaking')
+        if now < self._happy_until:
+            return Mood('happy', 'TARGET REACHED')
+        if obstacle or now < self._surprised_until:
+            return Mood('surprised', 'OBSTACLE')
+        if voice_state == 'thinking':
+            return Mood('thinking', 'THINKING')
+
+        vision = robot.get('vision')
+        target = robot.get('target') or 'target'
+        if isinstance(vision, dict):
+            age = vision.get('age')
+            if vision.get('num_targets') and age is not None and age <= TRACKING_MAX_AGE \
+                    and vision.get('target_x') is not None:
+                # target_x > 0: the target is left in the robot's camera image (robot_link/panel.py). A screen
+                # facing forward, like a face, has the robot's left on the viewer's right: the pupils look there.
+                x = float(vision['target_x'])
+                y = float(vision.get('target_y') or 0.0)
+                gaze = (-x if self.mirror_target else x, y)
+                confidence = vision.get('confidence')
+                caption = f'TRACKING {target}' + (f' {confidence:.2f}' if confidence is not None else '')
+                return Mood('tracking', caption, gaze=(max(-1.0, min(1.0, gaze[0])), max(-1.0, min(1.0, gaze[1]))))
+            return Mood('searching', f'SEARCHING {target}')
+
+        if battery_percent is not None and battery_percent < 20:
+            return Mood('sleepy', 'BATTERY LOW')
+        if sleepy_after is not None and idle_for >= sleepy_after:
+            return Mood('sleepy')
+        return Mood('idle')

@@ -26,6 +26,13 @@ STOP_RED = (210, 30, 30)
 
 STATE_COLOURS = {'ok': GREEN, 'warning': YELLOW, 'error': RED, 'stopped': GREY}
 
+# the face and the HUD (panel/eyes.py, panel/hud.py)
+FACE_BACKGROUND = (5, 8, 10)
+ACCENT = (124, 255, 107)  # the eyes' green
+AMBER = (255, 181, 71)
+FACE_TEXT = (232, 245, 230)
+FACE_DIM = (111, 135, 128)
+
 
 class Geometry:
     """Converts millimetres on the real screen to pixels of the logical surface."""
@@ -51,6 +58,34 @@ def present(logical_surface, rotation: int):
         return logical_surface
     # pygame rotates counter-clockwise for positive angles
     return pygame.transform.rotate(logical_surface, -rotation)
+
+
+def native_rect(rect, logical: tuple, rotation: int):
+    """Where a rectangle of the logical surface ends up on the native display (see present())."""
+    x, y, width, height = pygame.Rect(rect)
+    logical_width, logical_height = logical
+    if rotation == 0:
+        return pygame.Rect(x, y, width, height)
+    if rotation == 90:
+        return pygame.Rect(logical_height - y - height, x, height, width)
+    if rotation == 180:
+        return pygame.Rect(logical_width - x - width, logical_height - y - height, width, height)
+    if rotation == 270:
+        return pygame.Rect(y, logical_width - x - width, height, width)
+    raise ValueError(f'rotation must be one of {ROTATIONS}, got {rotation}')
+
+
+def present_area(window, logical_surface, rect, rotation: int):
+    """Copy one rectangle of the logical surface onto the native window, rotated: rotating only what changed
+    costs a fraction of the whole screen (a full 1280 x 720 rotation takes ~9 ms on the Jetson). Returns the
+    window rectangle to pass to pygame.display.update."""
+    rect = pygame.Rect(rect).clip(logical_surface.get_rect())
+    if rect.width <= 0 or rect.height <= 0:
+        return None
+    image = present(logical_surface.subsurface(rect), rotation)
+    target = native_rect(rect, logical_surface.get_size(), rotation)
+    window.blit(image, target.topleft)
+    return target
 
 
 def to_logical(point: tuple, logical: tuple, rotation: int) -> tuple:
@@ -134,7 +169,8 @@ class Button:
     """A tappable rectangle. The UI is rebuilt every frame, so buttons are cheap, short-lived objects."""
 
     def __init__(self, key: str, rect, label: str, action=None, colour=PANEL, text_colour=TEXT, enabled=True,
-                 sublabel: str = None):
+                 sublabel: str = None, icon=None):
+        """icon: icon(surface, rect, background colour), drawn instead of the label."""
         self.key = key
         self.rect = pygame.Rect(rect)
         self.label = label
@@ -143,6 +179,7 @@ class Button:
         self.colour = colour
         self.text_colour = text_colour
         self.enabled = enabled and action is not None
+        self.icon = icon
 
     def hit(self, point: tuple) -> bool:
         return self.enabled and self.rect.collidepoint(point)
@@ -152,6 +189,9 @@ class Button:
         if pressed and self.enabled:
             colour = tuple(min(255, channel + 40) for channel in colour)
         pygame.draw.rect(surface, colour, self.rect, border_radius=radius)
+        if self.icon is not None:
+            self.icon(surface, self.rect, colour)
+            return
         text_colour = self.text_colour if self.enabled else TEXT_DIM
         width = self.rect.width - 2 * radius
         # a label that does not fit goes to the small font before being cut

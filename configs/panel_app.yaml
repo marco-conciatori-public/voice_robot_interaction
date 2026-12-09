@@ -7,6 +7,9 @@ supervisor_port: 65437 # supervisor (robot_link.endpoints.SUPERVISOR_PORT)
 # the Jetson main program's thread health, on this machine (robot_link.endpoints.JETSON_APP_HOST / _PORT)
 jetson_app_host: '127.0.0.1'
 jetson_app_port: 65438
+# the arm camera's frames for the HUD, from the Jetson main program (robot_link.endpoints.JETSON_FRAME_HOST / _PORT)
+jetson_frame_host: '127.0.0.1'
+jetson_frame_port: 65439
 retry_interval: 1.0    # seconds between reconnection attempts
 connect_timeout: 2.0   # seconds
 
@@ -20,7 +23,10 @@ hide_cursor: true
 # the window is this much smaller than the screen (PC development); 1.0 on the robot
 window_scale: 1.0
 escape_quits: false    # Esc key closes the panel (PC development)
-fps: 10
+fps: 10                # frame rate of the app's pages
+face_fps: 20           # of the eyes (a frame is drawn only when they move)
+hud_fps: 10
+sleep_fps: 4           # with the display off: only to notice a touch or the robot being used
 
 # 720 px over the 62.1 mm wide display area. Every size below is in mm, so the layout keeps its real size.
 px_per_mm: 11.6
@@ -40,6 +46,35 @@ battery_min_voltage: 6.6
 battery_max_voltage: 8.4
 
 jetson_thermal_zone_type: 'CPU-therm'
+
+# What the screen shows (panel/screen_modes.py): the face (mantis eyes) or the HUD when idle, the app's pages after
+# a touch, and it sleeps when nothing happens.
+start_screen: 'eyes'   # the idle display at start: eyes or hud (the app's Eyes and HUD buttons switch it)
+app_timeout: 20.0      # seconds without a touch before the app gives way to the eyes (or the HUD); 0 = never
+# seconds with no touch and no robot activity (a command from any controller, the wheels turning, the voice, a
+# vision target in view) before the eyes close and the display goes off; 0 = never
+sleep_after: 120.0
+sleepy_after: 90.0     # seconds of that before the eyes get heavy; 0 = never
+sleep_animation: 3.0   # seconds of the eyes closing before the display goes off
+# switch the display off and on again (X's DPMS; a touch switches it on by itself too). Run in order. session_start.sh
+# turns DPMS off at login, so X itself never blanks the screen: it is enabled here only while the display is off.
+display_off_commands:
+  - ['xset', 'dpms', '0', '0', '0']
+  - ['xset', '+dpms']
+  - ['xset', 'dpms', 'force', 'off']
+display_on_commands:
+  - ['xset', 'dpms', 'force', 'on']
+  - ['xset', '-dpms']
+
+# The face (panel/eyes.py, panel/mood.py)
+eyes_colour: [124, 255, 107]
+# the pupils follow the vision target as seen by someone in front of the robot, with the screen facing forward like
+# a face; true if the screen faces the other way (they would look away from the target)
+eyes_mirror_target: false
+happy_time: 3.0        # seconds of happy eyes after reaching the vision target
+# seconds between an answer's audio being sent to the RDK X3 and its sound: the voice bars follow the voice with it
+speech_latency: 0.25
+hud_camera_darken: 0.6 # the arm camera behind the HUD is this bright, so the data over it stays readable
 
 # When the RDK X3 shuts the robot down (Shut down here, or the robot's body buttons held together), its supervisor
 # tells the panel (robot_link.panel.MSG_POWER_OFF) and the panel powers the Jetson off after the delay. The Jetson
@@ -64,8 +99,8 @@ jetson_app_restart_commands:
 # PC development (applied only on Windows): run the panel in a window, against the robot through an SSH tunnel.
 # Open the tunnel first, in a terminal, and keep it open:
 #   ssh -N -L 65436:192.168.10.11:65436 -L 65437:192.168.10.11:65437 root@192.168.1.10
-# and, for the Jetson section of the Threads page, a second one:
-#   ssh -N -L 65438:127.0.0.1:65438 jetson@192.168.1.6
+# and, for the Jetson section of the Threads page, the voice state and the HUD's camera, a second one:
+#   ssh -N -L 65438:127.0.0.1:65438 -L 65439:127.0.0.1:65439 jetson@192.168.1.6
 windows:
   rdk_x3_host: '127.0.0.1'
   fullscreen: false
@@ -74,3 +109,5 @@ windows:
   escape_quits: true
   shutdown_jetson_too: false
   jetson_actions: false
+  display_off_commands: []
+  display_on_commands: []

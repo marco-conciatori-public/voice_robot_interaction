@@ -6,6 +6,11 @@ Shows the robot and system state and offers settings, toggles and recovery actio
 always visible. It never touches robot hardware: every action is a command to one of the two servers on the
 RDK X3 (the main app's panel endpoint and the supervisor, see robot_link/status_link.py and robot_link/panel.py).
 
+What it shows (panel/screen_modes.py): by default the robot's face, mantis eyes whose mood follows the robot
+(panel/eyes.py, panel/mood.py); or, chosen with the HUD button, the arm camera with the robot's data over it
+(panel/hud.py, frames from the Jetson main program: panel/frames.py). A touch opens the app's pages; 20 s without
+a touch bring the face back. With nothing happening for 2 minutes the eyes close and the display goes off.
+
 Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's), System
 (log, restart, reboots, shutdown).
 Dangerous actions need a second tap within confirm_timeout seconds. The System page's buttons also act on the
@@ -32,6 +37,12 @@ from robot_link import panel  # noqa: E402
 from robot_link import config  # noqa: E402
 from robot_link.common import print_exception, root_disk_errors  # noqa: E402
 from panel import ui  # noqa: E402
+from panel import screen_modes  # noqa: E402
+from panel.eyes import EyesAnimator, EyeSprites, draw_eyes  # noqa: E402
+from panel.frames import FrameClient  # noqa: E402
+from panel.hud import Hud, HudData, voice_bar_heights, draw_voice_bars  # noqa: E402
+from panel.mood import Mood, MoodTracker, TRACKING_MAX_AGE  # noqa: E402
+from panel.screen_modes import ScreenModes, EYES, HUD, APP, SLEEP  # noqa: E402
 from robot_link import status_link  # noqa: E402
 
 try:
@@ -229,6 +240,28 @@ class PanelApp:
         self.log_requested_at = None
         self.jetson_shutdown_at = None
 
+        # the face and the HUD
+        now = time.monotonic()
+        self.eyes_colour = tuple(parameters['eyes_colour'])
+        self.screen = ScreenModes(parameters['start_screen'], parameters['app_timeout'], parameters['sleep_after'],
+                                  parameters['sleep_animation'], now)
+        self.eyes = EyesAnimator(now)
+        self.eye_sprites = EyeSprites()
+        self.moods = MoodTracker(happy_time=parameters['happy_time'], mirror_target=parameters['eyes_mirror_target'],
+                                 speech_latency=parameters['speech_latency'])
+        self.mood = Mood('idle')
+        self.shutting_down = False
+        self.hud = Hud(self.geometry, self.font, self.small_font, self.big_font, self.eyes_colour, self.eye_sprites)
+        self.frames = FrameClient(parameters['jetson_frame_host'], parameters['jetson_frame_port'],
+                                  retry_interval=parameters['retry_interval'],
+                                  connect_timeout=parameters['connect_timeout'],
+                                  darken=parameters['hud_camera_darken'], verbose=self.verbose)
+        self.frames.start()
+        self.frame_surface = None  # the last arm camera frame, converted for fast blits
+        self.frame_time = None
+        self.drawn_key = None  # what the last frame showed: a frame equal to it is not drawn again
+        self.display_error_reported = False
+
     # ------------------------------------------------------------------ commands
 
     def send(self, link, name: str, args: dict = None) -> None:
@@ -291,6 +324,9 @@ class PanelApp:
         reason = notice.get('reason')
         if self.verbose >= 1:
             print(f'RDK X3 shutting the robot down (asked by: {reason})')
+        # the eyes close, on a screen woken up for it if it was asleep
+        self.shutting_down = True
+        self.screen.note_activity(time.monotonic())
         if self.p['shutdown_jetson_too']:
             if self.jetson_shutdown_at is None:
                 self.jetson_shutdown_at = time.monotonic() + self.p['jetson_shutdown_delay']
@@ -366,7 +402,16 @@ class PanelApp:
             if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE and self.p['escape_quits']:
                 return False
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                now = time.monotonic()
+                if self.screen.touched(now):
+                    # it only wakes the screen up: the display was dark, or the eyes were closing
+                    self.pressed_key = None
+                    continue
                 button = self.button_at(event.pos)
+                if button is None and self.screen.mode in screen_modes.IDLE_DISPLAYS:
+                    # a touch on the face or the HUD (not on STOP) opens the app; its release then finds no
+                    # pressed button, so it does not tap whatever is under the finger in the app
+                    self.screen.open_app(now)
                 self.pressed_key = button.key if button is not None else None
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 button = self.button_at(event.pos)
@@ -392,25 +437,80 @@ class PanelApp:
         width, height = self.logical
         margin, gap = mm(1.5), mm(1.2)
         if self.landscape:
-            # three columns, all the screen's height: links, battery and tabs on the left, STOP on the right,
-            # the page in between
+            # three columns, all the screen's height: links, the Eyes and HUD buttons and the tabs on the left,
+            # STOP on the right, the page in between
             side = mm(14)
             nav = pygame.Rect(margin, margin, side, height - 2 * margin)
             stop = pygame.Rect(width - margin - side, margin, side, height - 2 * margin)
             left = nav.right + gap
             content = pygame.Rect(left, margin, stop.left - gap - left, height - 2 * margin)
             return {'nav': nav, 'content': content, 'stop': stop, 'gap': gap}
-        # portrait: links and battery, tabs, the page, STOP across the bottom
+        # portrait: links and battery, tabs, the page, the Eyes and HUD buttons and STOP across the bottom
         top = pygame.Rect(margin, margin, width - 2 * margin, mm(8))
-        stop = pygame.Rect(margin, height - margin - mm(14), width - 2 * margin, mm(14))
+        bottom = pygame.Rect(margin, height - margin - mm(14), width - 2 * margin, mm(14))
+        displays = pygame.Rect(bottom.left, bottom.top, 2 * mm(13) + gap, bottom.height)
+        stop = pygame.Rect(displays.right + gap, bottom.top, bottom.right - displays.right - gap, bottom.height)
         tabs = pygame.Rect(margin, top.bottom + gap, top.width, mm(9))
         content = pygame.Rect(margin, tabs.bottom + gap, top.width, stop.top - gap - tabs.bottom - gap)
-        return {'top': top, 'tabs': tabs, 'content': content, 'stop': stop, 'gap': gap}
+        return {'top': top, 'tabs': tabs, 'content': content, 'stop': stop, 'displays': displays, 'gap': gap}
+
+    def face_area(self):
+        """(area, STOP rect) of the face and the HUD: the whole screen but STOP's column (or row)."""
+        areas = self.layout()
+        stop = areas['stop']
+        width, height = self.logical
+        if self.landscape:
+            return pygame.Rect(0, 0, stop.left - areas['gap'] // 2, height), stop
+        return pygame.Rect(0, 0, width, stop.top - areas['gap'] // 2), stop
 
     # ------------------------------------------------------------------ drawing
 
     def draw(self) -> None:
-        mm = self.geometry.mm
+        """Draw what the screen shows now. The face and the HUD draw a frame only when something changed, and
+        rotate onto the display only the part that changed."""
+        mode = self.screen.mode
+        if mode == APP:
+            self.draw_app()
+        elif mode == HUD:
+            self.draw_hud_screen()
+        elif mode == EYES or self.screen.display_on:  # asleep, the display still on: the eyes are closing
+            self.draw_face()
+        else:
+            self.draw_dark()
+
+    def present_full(self) -> None:
+        image = ui.present(self.surface, self.rotation)
+        if self.window_scale != 1:
+            image = pygame.transform.smoothscale(image, self.window.get_size())
+        self.window.blit(image, (0, 0))
+        pygame.display.flip()
+
+    def present_areas(self, rects: list) -> None:
+        """Only these rectangles of the logical surface changed."""
+        if self.window_scale != 1:
+            self.present_full()  # PC development: a scaled window, simpler in one piece
+            return
+        changed = [ui.present_area(self.window, self.surface, rect, self.rotation) for rect in rects]
+        pygame.display.update([rect for rect in changed if rect is not None])
+
+    def stop_button(self, rect) -> ui.Button:
+        connected = self.app_link.state() != status_link.STATE_DOWN
+        return ui.Button('stop', rect, 'STOP', sublabel=None if connected else 'no main app',
+                         action=lambda: self.send(self.app_link, panel.CMD_STOP), colour=ui.STOP_RED,
+                         enabled=connected)
+
+    def draw_buttons(self) -> None:
+        radius = self.geometry.mm(1.2)
+        now = time.monotonic()
+        self.flash = {key: until for key, until in self.flash.items() if until > now}
+        for button in self.buttons:
+            if button.key in self.flash:
+                button.colour = ui.GREEN
+            font = self.big_font if button.key == 'stop' else self.font
+            button.draw(self.surface, font, self.small_font, button.key == self.pressed_key, radius)
+
+    def draw_app(self) -> None:
+        self.drawn_key = (APP,)
         self.surface.fill(ui.BACKGROUND)
         self.buttons = []
         areas = self.layout()
@@ -419,29 +519,191 @@ class PanelApp:
         else:
             self.draw_top_bar(areas['top'])
             self.draw_tabs(areas['tabs'], areas['gap'])
+            self.add_display_buttons(areas['displays'], areas['gap'])
         page = {TAB_STATUS: self.draw_status, TAB_CONTROLS: self.draw_controls,
                 TAB_THREADS: self.draw_threads, TAB_SYSTEM: self.draw_system}[self.tab]
         page(areas['content'], areas['gap'])
-        connected = self.app_link.state() != status_link.STATE_DOWN
-        self.buttons.append(ui.Button('stop', areas['stop'], 'STOP', sublabel=None if connected else 'no main app',
-                                      action=lambda: self.send(self.app_link, panel.CMD_STOP),
-                                      colour=ui.STOP_RED, enabled=connected))
-        radius = mm(1.2)
-        now = time.monotonic()
-        self.flash = {key: until for key, until in self.flash.items() if until > now}
-        for button in self.buttons:
-            if button.key in self.flash:
-                button.colour = ui.GREEN
-            font = self.big_font if button.key == 'stop' else self.font
-            button.draw(self.surface, font, self.small_font, button.key == self.pressed_key, radius)
+        self.buttons.append(self.stop_button(areas['stop']))
+        self.draw_buttons()
         if self.landscape:
             self.draw_link_alert(areas['content'])
-        self.draw_popup(areas['content'], radius)
-        image = ui.present(self.surface, self.rotation)
-        if self.window_scale != 1:
-            image = pygame.transform.smoothscale(image, self.window.get_size())
-        self.window.blit(image, (0, 0))
-        pygame.display.flip()
+        self.draw_popup(areas['content'], self.geometry.mm(1.2))
+        self.present_full()
+
+    # ------------------------------------------------------------------ face, HUD, sleep
+
+    def screen_state(self) -> tuple:
+        """What the face and the HUD show besides the eyes and the camera: when it changes, the whole screen is
+        presented again (otherwise only the eyes or the HUD area)."""
+        connected = self.app_link.state() != status_link.STATE_DOWN
+        now = time.monotonic()
+        stop_flash = self.flash.get('stop', 0) > now
+        popup = self.popup[:2] if self.popup is not None and now <= self.popup[2] else None
+        return connected, self.pressed_key, stop_flash, popup
+
+    def face_texts(self):
+        """(footer, alert): the robot's mode and battery, and what is wrong (a link down, threads in error)."""
+        robot = get(self.app_link.status(), 'robot')
+        words = ['MANTIS']
+        if robot is not None:
+            words.append(str(robot.get('mode') or '').replace('_', ' '))
+            if robot.get('sub_mode'):
+                words.append(str(robot['sub_mode']).replace('_', ' '))
+        battery = self.battery_values()
+        if battery is not None:
+            words.append(f'{battery[0]:.1f} V {battery[1]}%')
+        footer = ' · '.join(word for word in words if word)
+        alert = self.link_alert()
+        if alert is None and self.jetson_link.state() == status_link.STATE_DOWN:
+            alert = 'Jetson main program down', ui.YELLOW
+        if alert is None:
+            errors = sum((get(link.status(), 'threads_summary') or {}).get('error', 0)
+                         for link in (self.app_link, self.jetson_link))
+            if errors:
+                alert = f'{errors} thread error' + ('s' if errors > 1 else ''), ui.RED
+        return footer, alert
+
+    def face_eyes_colour(self):
+        return ui.GREY if self.mood.name == 'offline' else self.eyes_colour
+
+    def draw_face(self) -> None:
+        mm = self.geometry.mm
+        now = time.monotonic()
+        area, stop_rect = self.face_area()
+        inner = area.inflate(-2 * mm(2.5), -2 * mm(2))
+        caption_band, footer_band, bars_band = mm(4), mm(5), mm(8)
+        eyes_rect = pygame.Rect(inner.left, inner.top + caption_band, inner.width,
+                                inner.height - caption_band - footer_band - bars_band)
+        bars_rect = pygame.Rect(0, 0, inner.width * 6 // 10, bars_band - mm(2))
+        bars_rect.midtop = (inner.centerx, eyes_rect.bottom + mm(1))
+        footer, alert = self.face_texts()
+        state = self.screen_state()
+        bars = voice_bar_heights(self.mood, now)
+        static = (EYES, area, self.mood.caption, footer, alert, state, self.face_eyes_colour())
+        key = static + (self.eyes.signature(), bars)
+        if key == self.drawn_key:
+            return
+        full = self.drawn_key is None or self.drawn_key[:len(static)] != static
+
+        surface = self.surface
+        surface.fill(ui.FACE_BACKGROUND)
+        draw_eyes(surface, eyes_rect, self.eyes.drawn_look(), self.eyes.squash, self.face_eyes_colour(),
+                  ui.FACE_BACKGROUND, self.eye_sprites)
+        if bars:
+            colour = ui.AMBER if self.mood.bars == 'listening' else self.eyes_colour
+            draw_voice_bars(surface, bars_rect, bars, colour)
+        if self.mood.caption and self.mood.name != 'offline':  # offline: the alert in the footer says why
+            ui.draw_text(surface, self.font, self.mood.caption, self.face_eyes_colour(),
+                         (inner.left, inner.top + mm(2)), max_width=inner.width // 2)
+        footer_y = inner.bottom - footer_band // 2
+        right = inner.right
+        if alert is not None:
+            right = ui.draw_text(surface, self.font, alert[0], alert[1], (inner.right, footer_y), 'right',
+                                 inner.width // 2).left - mm(3)
+        else:
+            right = ui.draw_text(surface, self.small_font, 'tap for the panel', ui.FACE_DIM,
+                                 (inner.right, footer_y), 'right').left - mm(3)
+        ui.draw_text(surface, self.small_font, footer, ui.FACE_DIM, (inner.left, footer_y),
+                     max_width=max(mm(5), right - inner.left))
+        self.buttons = [self.stop_button(stop_rect)]
+        self.draw_buttons()
+        self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
+        if full:
+            self.present_full()
+        else:
+            self.present_areas([eyes_rect, bars_rect])
+        self.drawn_key = key
+
+    def hud_data(self) -> HudData:
+        frame = self.frames.latest()
+        if frame is None:
+            self.frame_surface, self.frame_time = None, None
+        elif frame[1] != self.frame_time:
+            self.frame_surface, self.frame_time = frame[0].convert(), frame[1]
+        rate = self.frames.frame_rate()
+        if self.frame_surface is not None and rate is not None:
+            note = f'{rate:.0f} FPS'
+        else:
+            note = self.frames.error or 'connecting'
+        return HudData(robot=get(self.app_link.status(), 'robot'), system=self.sup_link.status(),
+                       jetson=self.jetson.read(), voice=get(self.jetson_link.status(), 'voice'), mood=self.mood,
+                       look=self.eyes.drawn_look(), squash=self.eyes.squash, battery=self.battery_values(),
+                       frame=self.frame_surface, frame_note=note, alert=self.link_alert())
+
+    def draw_hud_screen(self) -> None:
+        mm = self.geometry.mm
+        now = time.monotonic()
+        area, stop_rect = self.face_area()
+        static = (HUD, area, self.screen_state())
+        full = self.drawn_key != static
+        self.surface.fill(ui.FACE_BACKGROUND)
+        self.hud.draw(self.surface, area, self.hud_data(), now)
+        self.buttons = [self.stop_button(stop_rect)]
+        self.draw_buttons()
+        self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
+        if full:
+            self.present_full()
+        else:
+            self.present_areas([area])
+        self.drawn_key = static
+
+    def draw_dark(self) -> None:
+        """Asleep with the display off: one black frame, then nothing until it wakes up."""
+        self.buttons = []
+        if self.drawn_key == (SLEEP,):
+            return
+        self.surface.fill((0, 0, 0))
+        self.present_full()
+        self.drawn_key = (SLEEP,)
+
+    # ------------------------------------------------------------------ screen modes
+
+    def update_screen(self) -> None:
+        """Robot activity, the timers of the screen modes, the display's power, the mood and the eyes."""
+        now = time.monotonic()
+        robot = get(self.app_link.status(), 'robot')
+        voice = get(self.jetson_link.status(), 'voice')
+        if robot is not None:
+            since_command = robot.get('seconds_since_command')
+            if isinstance(since_command, (int, float)):
+                self.screen.note_activity(now - since_command)
+            vision = robot.get('vision') or {}
+            if robot.get('moving') or (vision.get('num_targets') and (vision.get('age') or 0) <= TRACKING_MAX_AGE):
+                self.screen.note_activity(now)
+        if isinstance(voice, dict) and voice.get('state') not in (None, 'idle'):
+            self.screen.note_activity(now)
+        if self.mood.name == 'speaking':
+            self.screen.note_activity(now)
+        for change in self.screen.update(now):
+            self.set_display_power(change == screen_modes.DISPLAY_ON)
+        self.frames.set_wanted(self.screen.mode == HUD, size=self.face_area()[0].size)
+
+        battery = self.battery_values()
+        if self.app_link.state() == status_link.STATE_DOWN and self.sup_link.state() == status_link.STATE_DOWN:
+            offline_text = 'RDK X3 UNREACHABLE'
+        else:
+            offline_text = 'MAIN APP DOWN'
+        self.mood = self.moods.choose(now, robot, voice, battery_percent=battery[1] if battery else None,
+                                      idle_for=self.screen.idle_for(now), sleepy_after=self.p['sleepy_after'] or None,
+                                      shutting_down=self.shutting_down, offline_text=offline_text)
+        if self.screen.mode == SLEEP:
+            self.mood = Mood('asleep')
+        self.eyes.update(now, self.mood.name, self.mood.gaze, self.mood.level)
+
+    def set_display_power(self, on: bool) -> None:
+        """Switch the display off (asleep) or on again, with the configured commands (X's DPMS on the Jetson). A
+        touch also switches it on by itself (X does it), and the panel wakes up with it."""
+        commands = self.p['display_on_commands' if on else 'display_off_commands'] or []
+        if self.verbose >= 1:
+            print(f'Display {"on" if on else "off"}')
+        for command in commands:
+            try:
+                subprocess.run(command, check=True, timeout=5, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except Exception as e:
+                if not self.display_error_reported:
+                    print_exception(exception=e, message=f'Display power command {command} failed')
+                    self.display_error_reported = True
+                return
 
     def draw_pill(self, x: int, centre_y: int, text: str, state: str, width: int = None) -> int:
         mm = self.geometry.mm
@@ -461,13 +723,20 @@ class PanelApp:
             return 'main app down', ui.YELLOW
         return None
 
-    def battery(self):
-        """(text, colour) of the battery voltage and percentage."""
+    def battery_values(self):
+        """(voltage, percentage) of the battery, None if unknown."""
         voltage = get(self.app_link.status(), 'robot', 'battery_voltage')
         if not voltage:
-            return f'{UNKNOWN} V', ui.TEXT_DIM
+            return None
         low, high = self.p['battery_min_voltage'], self.p['battery_max_voltage']
-        percent = max(0, min(100, round((voltage - low) / (high - low) * 100)))
+        return voltage, max(0, min(100, round((voltage - low) / (high - low) * 100)))
+
+    def battery(self):
+        """(text, colour) of the battery voltage and percentage."""
+        values = self.battery_values()
+        if values is None:
+            return f'{UNKNOWN} V', ui.TEXT_DIM
+        voltage, percent = values
         colour = ui.RED if percent < 20 else ui.YELLOW if percent < 40 else ui.TEXT
         return f'{voltage:.1f} V  {percent}%', colour
 
@@ -481,16 +750,47 @@ class PanelApp:
         ui.draw_text(self.surface, self.font, text, colour, (area.right, area.centery), 'right')
 
     def draw_nav(self, area, gap) -> None:
-        """Landscape left column: the two link pills, the battery, then the tabs one under the other."""
+        """Landscape left column: the two link pills, the Eyes and HUD buttons, then the tabs one under the other
+        (the battery is on the Status page)."""
         mm = self.geometry.mm
         y = area.top
         for text, link in (('APP', self.app_link), ('RDK X3', self.sup_link)):
             self.draw_pill(area.left, y + mm(2.5), text, link.state(), width=area.width)
             y += mm(5) + gap
-        text, colour = self.battery()
-        ui.draw_text(self.surface, self.font, text, colour, (area.centerx, y + mm(2.5)), 'centre', area.width)
-        y += mm(5) + gap
+        self.add_display_buttons(pygame.Rect(area.left, y, area.width, mm(9)), gap)
+        y += mm(9) + gap
         self.draw_tabs(pygame.Rect(area.left, y, area.width, area.bottom - y), gap, vertical=True)
+
+    def add_display_buttons(self, area, gap) -> None:
+        """The Eyes and HUD buttons: the face or the HUD becomes what the screen shows when idle, at once."""
+        cells = ui.grid(area, 2, 1, gap)
+        for key, display, icon, rect in (('show_eyes', EYES, self.draw_eyes_icon, cells[0]),
+                                         ('show_hud', HUD, self.draw_hud_icon, cells[1])):
+            colour = ui.BLUE if self.screen.idle_display == display else ui.PANEL
+            self.buttons.append(ui.Button(key, rect, display, action=lambda d=display: self.show_display(d),
+                                          colour=colour, icon=icon))
+
+    def show_display(self, display: str) -> None:
+        self.screen.show(display, time.monotonic())
+        self.confirm_key = None
+
+    def draw_eyes_icon(self, surface, rect, background) -> None:
+        mm = self.geometry.mm
+        draw_eyes(surface, rect.inflate(-mm(1), -mm(1)), self.eyes.drawn_look(), self.eyes.squash,
+                  self.eyes_colour, background, self.eye_sprites, glow=False)
+
+    def draw_hud_icon(self, surface, rect, background) -> None:
+        """A reticle on a horizon line."""
+        mm = self.geometry.mm
+        centre = rect.center
+        radius = min(rect.width, rect.height) * 0.26
+        width = max(2, mm(0.25))
+        pygame.draw.circle(surface, self.eyes_colour, centre, radius, width)
+        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            start = (centre[0] + dx * radius * 0.55, centre[1] + dy * radius * 0.55)
+            end = (centre[0] + dx * radius * 1.45, centre[1] + dy * radius * 1.45)
+            pygame.draw.line(surface, self.eyes_colour, start, end, width)
+        pygame.draw.circle(surface, self.eyes_colour, centre, max(2, mm(0.35)))
 
     def draw_tabs(self, area, gap, vertical: bool = False) -> None:
         cells = ui.grid(area, 1, len(TABS), gap) if vertical else ui.grid(area, len(TABS), 1, gap)
@@ -508,7 +808,7 @@ class PanelApp:
     def refresh_log_if_due(self) -> None:
         """The RDK X3 main app log of the System page: fetched when the page opens, then every log_refresh_interval
         seconds while it is shown. Not while the supervisor is unreachable, which the page already says."""
-        if self.tab != TAB_SYSTEM or self.sup_link.state() == status_link.STATE_DOWN:
+        if self.screen.mode != APP or self.tab != TAB_SYSTEM or self.sup_link.state() == status_link.STATE_DOWN:
             return
         now = time.monotonic()
         if self.log_requested_at is not None and now - self.log_requested_at < self.p['log_refresh_interval']:
@@ -669,6 +969,7 @@ class PanelApp:
             # two columns: the robot on the left, one value per row; the two computers on the right
             robot_rows = [
                 ('header', 'Robot'),
+                ('Battery',) + self.battery(),
                 ('Mode', value('mode')),
                 ('Sub-mode', value('sub_mode')),
                 ('Target', value('target')),
@@ -944,9 +1245,20 @@ class PanelApp:
             self.refresh_log_if_due()
             self.handle_power_off()
             self.shutdown_jetson_if_due()
+            self.update_screen()
             self.draw()
-            clock.tick(self.p['fps'])
+            clock.tick(self.frame_rate())
         pygame.quit()
+
+    def frame_rate(self) -> float:
+        mode = self.screen.mode
+        if mode == APP:
+            return self.p['fps']
+        if mode == HUD:
+            return self.p['hud_fps']
+        if mode == EYES or self.screen.display_on:
+            return self.p['face_fps']
+        return self.p['sleep_fps']
 
 
 if __name__ == '__main__':

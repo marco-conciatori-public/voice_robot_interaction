@@ -19,6 +19,8 @@ from robot_link import panel, protocol  # noqa: E402
 from robot_link import status_link  # noqa: E402
 from panel import ui  # noqa: E402
 from panel import panel_app  # noqa: E402
+from panel.frames import FrameClient  # noqa: E402
+from panel.screen_modes import EYES, HUD, APP, SLEEP  # noqa: E402
 
 
 # ---------------------------------------------------------------------- rotation
@@ -219,20 +221,28 @@ def fake_subprocess(monkeypatch):
     return fake
 
 
-def make_app(rotation, connected=True, jetson_app=True):
+def make_app(rotation, connected=True, jetson_app=True, mode=APP):
+    """The panel with fake links, showing mode: the app's pages unless told otherwise (it starts on the eyes)."""
     parameters = panel_app.load_config(rotation=rotation, fullscreen=False, window_scale=1.0)
     app = panel_app.PanelApp.__new__(panel_app.PanelApp)
     # build it without starting the real network links
-    original = status_link.Link.start
+    original, original_frames = status_link.Link.start, FrameClient.start
     status_link.Link.start = lambda self: None
+    FrameClient.start = lambda self: None
     try:
         app.__init__(parameters)
     finally:
-        status_link.Link.start = original
+        status_link.Link.start, FrameClient.start = original, original_frames
     app.app_link = FakeLink('main_app', ROBOT_STATUS if connected else None)
     app.sup_link = FakeLink('supervisor', SYSTEM_STATUS if connected else None)
     app.jetson_link = FakeLink('jetson_app', JETSON_STATUS if jetson_app else None)
     app.log_lines = ['Nov 28 23:50:11 ubuntu bash[1]: Panel server listening on 192.168.10.11:65436'] * 50
+    if mode == APP:
+        app.screen.open_app(time.monotonic())
+    elif mode == SLEEP:
+        app.screen.mode, app.screen.asleep_since = SLEEP, time.monotonic()
+    else:
+        app.screen.show(mode, time.monotonic())
     return app
 
 
