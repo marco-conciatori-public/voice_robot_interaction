@@ -5,9 +5,10 @@ Shows the robot and system state and offers settings, toggles and recovery actio
 always visible. It never touches robot hardware: every action is a command to one of the two servers on the
 RDK X3 (the main app's panel endpoint and the supervisor, see robot_link/status_link.py and robot_link/panel.py).
 
-Pages: Status, Controls, Threads (main-app thread health), System (log, restart, reboot, shutdown).
-Dangerous actions need a second tap within confirm_timeout seconds. With the RDK X3 unreachable every action is
-disabled but Shut down, which then powers off the Jetson alone.
+Pages: Status, Controls, Threads (main-app thread health), System (log, restart, reboots, shutdown).
+Dangerous actions need a second tap within confirm_timeout seconds. The System page's buttons also act on the
+Jetson itself (jetson_actions): Restart app restarts the main program on both boards, Reboot Jetson; with the
+RDK X3 unreachable, Restart app and Shut down act on the Jetson alone.
 
 Settings: configs/panel_app.yaml (no command-line arguments). On Windows the values under its `windows:` key
 override the others, for development on the PC through an SSH tunnel to the robot (see the config).
@@ -63,7 +64,7 @@ COMMAND_LABELS = {
     panel.CMD_TOGGLE_LIDAR: 'Lidar',
     panel.CMD_TOGGLE_HOTSPOT: 'Hotspot',
     panel.CMD_TOGGLE_ROS2: 'ROS2',
-    panel.SUP_CMD_RESTART_MAIN_APP: 'Restart main app',
+    panel.SUP_CMD_RESTART_MAIN_APP: 'Restart RDK X3 app',
     panel.SUP_CMD_GET_LOG: 'Log',
     panel.SUP_CMD_REBOOT: 'Reboot RDK X3',
     panel.SUP_CMD_SHUTDOWN: 'Shut down',
@@ -218,7 +219,7 @@ class PanelApp:
         self.action_key = None  # key of the button whose action is running
         self.pending = {}  # (link name, command id) -> (command name, key of the button that sent it)
         self.log_lines = []
-        self.log_requested = False
+        self.log_requested_at = None
         self.jetson_shutdown_at = None
 
     # ------------------------------------------------------------------ commands
@@ -302,12 +303,43 @@ class PanelApp:
         if self.jetson_shutdown_at is None or time.monotonic() < self.jetson_shutdown_at:
             return
         self.jetson_shutdown_at = None
-        command = self.p['jetson_shutdown_command']
+        self.start_on_jetson(self.p['jetson_shutdown_command'], 'Jetson shutdown')
+
+    def reboot_jetson(self) -> None:
+        if self.verbose >= 1:
+            print('Rebooting the Jetson')
+        self.show_popup('Rebooting the Jetson', ui.YELLOW)
+        self.start_on_jetson(self.p['jetson_reboot_command'], 'Jetson reboot')
+
+    def start_on_jetson(self, command: list, what: str) -> None:
+        """Start a command on the Jetson, the machine the panel runs on, without waiting for it."""
         try:
             subprocess.Popen(command)
         except Exception as e:
-            print_exception(exception=e, message='Jetson shutdown failed')
-            self.show_popup(f'Jetson shutdown failed: {e}', ui.RED)
+            print_exception(exception=e, message=f'{what} failed')
+            self.show_popup(f'{what} failed: {e}', ui.RED)
+
+    def restart_apps(self) -> None:
+        """Restart app: the main program of each board the panel can reach, the RDK X3's through its supervisor.
+        The Jetson's links to the RDK X3 reconnect on their own, so either may restart without the other."""
+        if self.sup_link.state() != status_link.STATE_DOWN:
+            self.send(self.sup_link, panel.SUP_CMD_RESTART_MAIN_APP)
+        if self.p['jetson_actions']:
+            self.restart_jetson_app()
+
+    def restart_jetson_app(self) -> None:
+        # quick (restart --no-block does not wait for the program), so it runs right here, in the UI loop
+        for command in self.p['jetson_app_restart_commands']:
+            try:
+                subprocess.run(command, check=True, timeout=10, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except Exception as e:
+                # systemctl says why on stderr (e.g. the unit is not installed), clearer than the exit status
+                error = (getattr(e, 'stderr', None) or b'').decode(errors='replace').strip() or str(e)
+                print_exception(exception=e, message=f'Jetson app restart failed: {error}')
+                self.show_popup(f'Restart Jetson app failed: {error}', ui.RED)
+                return
+        if self.action_key is not None:
+            self.flash[self.action_key] = time.monotonic() + self.p['flash_duration']
 
     # ------------------------------------------------------------------ input
 
@@ -464,9 +496,17 @@ class PanelApp:
         self.tab = tab
         self.confirm_key = None
         if tab == TAB_SYSTEM:
-            self.request_log()
+            self.log_requested_at = None  # fetched again at once
 
-    def request_log(self) -> None:
+    def refresh_log_if_due(self) -> None:
+        """The RDK X3 main app log of the System page: fetched when the page opens, then every log_refresh_interval
+        seconds while it is shown. Not while the supervisor is unreachable, which the page already says."""
+        if self.tab != TAB_SYSTEM or self.sup_link.state() == status_link.STATE_DOWN:
+            return
+        now = time.monotonic()
+        if self.log_requested_at is not None and now - self.log_requested_at < self.p['log_refresh_interval']:
+            return
+        self.log_requested_at = now
         self.send(self.sup_link, panel.SUP_CMD_GET_LOG, {'lines': self.p['log_lines']})
 
     def draw_link_alert(self, area) -> None:
@@ -788,6 +828,7 @@ class PanelApp:
     def draw_system(self, area, gap) -> None:
         mm = self.geometry.mm
         sup_ok = self.sup_link.state() != status_link.STATE_DOWN
+        jetson = self.p['jetson_actions']
 
         def danger(key, label, run, sublabel=None, enabled=sup_ok):
             def action():
@@ -799,18 +840,19 @@ class PanelApp:
         def supervisor(name, args=None):
             return lambda: self.send(self.sup_link, name, args)
 
-        if sup_ok or not self.p['shutdown_jetson_too']:
+        if sup_ok or not jetson:
             shutdown = danger('shutdown', 'Shut down', supervisor(panel.SUP_CMD_SHUTDOWN, {'confirm': True}),
                               'all' if self.p['shutdown_jetson_too'] else 'RDK X3')
         else:
             # the RDK X3 is off or unreachable, so it cannot shut the robot down: the Jetson alone can still go.
             # Its own key, so a tap armed here never confirms the shutdown of both if the link comes back.
             shutdown = danger('shutdown_jetson', 'Shut down', self.shut_down_jetson_alone, 'Jetson', enabled=True)
+        restart_on = 'both' if sup_ok and jetson else 'Jetson' if jetson else 'RDK X3'
         buttons = [
-            danger('restart_app', 'Restart app', supervisor(panel.SUP_CMD_RESTART_MAIN_APP)),
+            danger('restart_app', 'Restart app', self.restart_apps, restart_on, enabled=sup_ok or jetson),
             danger('reboot', 'Reboot', supervisor(panel.SUP_CMD_REBOOT, {'confirm': True}), 'RDK X3'),
+            danger('reboot_jetson', 'Reboot', self.reboot_jetson, 'Jetson', enabled=jetson),
             shutdown,
-            ui.Button('refresh_log', (0, 0, 0, 0), 'Refresh log', action=self.request_log if sup_ok else None),
         ]
         # one row of four in landscape, so the log gets the height
         columns = 4 if self.landscape else 2
@@ -849,6 +891,7 @@ class PanelApp:
         while running:
             running = self.handle_events()
             self.handle_results()
+            self.refresh_log_if_due()
             self.handle_power_off()
             self.shutdown_jetson_if_due()
             self.draw()

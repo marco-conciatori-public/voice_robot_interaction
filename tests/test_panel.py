@@ -8,6 +8,7 @@ import json
 import time
 import socket
 import threading
+import subprocess
 
 import pytest
 
@@ -183,6 +184,31 @@ class FakeLink:
         return len(self.sent)
 
 
+class FakeSubprocess:
+    """Records the commands the panel would run on the Jetson instead of running them: the real ones reboot or
+    power off the machine."""
+    PIPE = None
+
+    def __init__(self):
+        self.ran = []
+        self.fail = None  # a command that fails like systemctl does
+
+    def Popen(self, command, **kwargs):
+        self.ran.append(command)
+
+    def run(self, command, **kwargs):
+        self.ran.append(command)
+        if command == self.fail:
+            raise subprocess.CalledProcessError(1, command, stderr=b'Unit robot_main.service not loaded.')
+
+
+@pytest.fixture(autouse=True)
+def fake_subprocess(monkeypatch):
+    fake = FakeSubprocess()
+    monkeypatch.setattr(panel_app, 'subprocess', fake)
+    return fake
+
+
 def make_app(rotation, connected=True):
     parameters = panel_app.load_config(rotation=rotation, fullscreen=False, window_scale=1.0)
     app = panel_app.PanelApp.__new__(panel_app.PanelApp)
@@ -242,19 +268,97 @@ def test_power_off_notice_shuts_the_jetson_down_after_the_delay(shutdown_jetson_
     assert app.power_off_notice is None  # handled once
 
 
-@pytest.mark.parametrize('shutdown_jetson_too', [True, False])
-def test_shutdown_with_the_rdk_x3_unreachable_powers_off_the_jetson_alone(shutdown_jetson_too):
-    app = make_app(90, connected=False)
-    app.p['shutdown_jetson_too'] = shutdown_jetson_too
+def system_page(app) -> dict:
+    """Draw the System page and return its buttons by key."""
     app.tab = panel_app.TAB_SYSTEM
     app.draw()
-    buttons = {button.key: button for button in app.buttons}
-    if not shutdown_jetson_too:  # this panel may not power off its own machine: nothing to do without the RDK X3
-        assert 'shutdown_jetson' not in buttons and not buttons['shutdown'].enabled
-        return
-    assert 'shutdown' not in buttons and not buttons['reboot'].enabled
-    button = buttons['shutdown_jetson']
-    assert button.enabled and button.sublabel == 'Jetson'
+    return {button.key: button for button in app.buttons}
+
+
+def tap(app, key: str) -> None:
+    """A tap on a System page button, as a press on the screen runs it (action_key set)."""
+    app.action_key = key
+    try:
+        system_page(app)[key].action()
+    finally:
+        app.action_key = None
+
+
+def tap_twice(app, key: str) -> None:
+    """A dangerous button's two taps: the first arms it, the second runs it."""
+    tap(app, key)
+    tap(app, key)
+
+
+@pytest.mark.parametrize('connected', [True, False])
+@pytest.mark.parametrize('jetson_actions', [True, False])
+def test_system_buttons_say_which_board_they_act_on(connected, jetson_actions):
+    app = make_app(90, connected=connected)
+    app.p['jetson_actions'] = jetson_actions  # on the PC (windows: section) the config turns it off
+    app.p['shutdown_jetson_too'] = True
+    buttons = system_page(app)
+    shown = {key: (button.sublabel, button.enabled) for key, button in buttons.items()
+             if key in ('restart_app', 'reboot', 'reboot_jetson', 'shutdown', 'shutdown_jetson')}
+    expected = {
+        # (RDK X3 reachable, panel on the Jetson)
+        (True, True): {'restart_app': ('both', True), 'reboot': ('RDK X3', True),
+                       'reboot_jetson': ('Jetson', True), 'shutdown': ('all', True)},
+        (False, True): {'restart_app': ('Jetson', True), 'reboot': ('RDK X3', False),
+                        'reboot_jetson': ('Jetson', True), 'shutdown_jetson': ('Jetson', True)},
+        (True, False): {'restart_app': ('RDK X3', True), 'reboot': ('RDK X3', True),
+                        'reboot_jetson': ('Jetson', False), 'shutdown': ('all', True)},
+        (False, False): {'restart_app': ('RDK X3', False), 'reboot': ('RDK X3', False),
+                         'reboot_jetson': ('Jetson', False), 'shutdown': ('all', False)},
+    }[(connected, jetson_actions)]
+    assert shown == expected
+    assert 'refresh_log' not in buttons  # the log refreshes itself
+
+
+def test_restart_app_restarts_both_main_programs(fake_subprocess):
+    app = make_app(90)
+    app.p['jetson_actions'] = True
+    tap(app, 'restart_app')  # first tap only arms it
+    assert app.sup_link.sent == [] and fake_subprocess.ran == []
+    tap(app, 'restart_app')
+    assert app.sup_link.sent == [(panel.SUP_CMD_RESTART_MAIN_APP, None)]
+    # reset-failed before the restart, so a main program systemd gave up on comes back too
+    assert fake_subprocess.ran == app.p['jetson_app_restart_commands']
+    assert [command[2] for command in fake_subprocess.ran] == ['reset-failed', 'restart']
+    assert 'restart_app' in app.flash and app.popup is None
+
+
+def test_restart_app_with_the_rdk_x3_unreachable_restarts_the_jetson_alone(fake_subprocess):
+    app = make_app(90, connected=False)
+    app.p['jetson_actions'] = True
+    tap_twice(app, 'restart_app')
+    assert app.sup_link.sent == [] and app.popup is None  # no "not connected" for the RDK X3 half
+    assert fake_subprocess.ran == app.p['jetson_app_restart_commands']
+
+
+def test_a_failed_jetson_app_restart_says_why(fake_subprocess):
+    app = make_app(90)
+    app.p['jetson_actions'] = True
+    fake_subprocess.fail = app.p['jetson_app_restart_commands'][0]
+    tap_twice(app, 'restart_app')
+    assert fake_subprocess.ran == [fake_subprocess.fail]  # stops at the first failure
+    assert app.popup is not None and 'not loaded' in app.popup[0]
+    assert 'restart_app' not in app.flash
+
+
+def test_reboot_jetson(fake_subprocess):
+    app = make_app(90)
+    app.p['jetson_actions'] = True
+    tap(app, 'reboot_jetson')  # first tap only arms it
+    assert fake_subprocess.ran == []
+    tap(app, 'reboot_jetson')
+    assert fake_subprocess.ran == [app.p['jetson_reboot_command']] and app.sup_link.sent == []
+    assert 'jetson' in app.popup[0].lower()
+
+
+def test_shutdown_with_the_rdk_x3_unreachable_powers_off_the_jetson_alone():
+    app = make_app(90, connected=False)
+    app.p['jetson_actions'] = True
+    button = system_page(app)['shutdown_jetson']
     button.action()  # first tap only arms it
     assert app.jetson_shutdown_at is None
     button.action()
@@ -265,14 +369,41 @@ def test_shutdown_with_the_rdk_x3_unreachable_powers_off_the_jetson_alone(shutdo
 def test_shutdown_armed_for_the_jetson_alone_does_not_confirm_the_robot_shutdown():
     # the link comes back between the two taps: the second tap only arms the shutdown of both boards
     app = make_app(90, connected=False)
-    app.p['shutdown_jetson_too'] = True  # the robot's value (the config's windows: section turns it off)
-    app.tab = panel_app.TAB_SYSTEM
-    app.draw()
-    {button.key: button for button in app.buttons}['shutdown_jetson'].action()
+    app.p['jetson_actions'] = True
+    system_page(app)['shutdown_jetson'].action()
     app.sup_link = FakeLink('supervisor', SYSTEM_STATUS)
-    app.draw()
-    {button.key: button for button in app.buttons}['shutdown'].action()
+    system_page(app)['shutdown'].action()
     assert app.sup_link.sent == [] and app.jetson_shutdown_at is None
+
+
+def test_the_log_refreshes_itself_only_while_the_system_page_is_shown(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(panel_app.time, 'monotonic', lambda: now[0])
+    app = make_app(90)
+
+    def requests():
+        return sum(1 for name, _ in app.sup_link.sent if name == panel.SUP_CMD_GET_LOG)
+
+    app.refresh_log_if_due()
+    assert requests() == 0  # Status page
+    app.select_tab(panel_app.TAB_SYSTEM)
+    app.refresh_log_if_due()
+    app.refresh_log_if_due()
+    assert requests() == 1  # at once when the page opens, then not again before the interval
+    now[0] += app.p['log_refresh_interval']
+    app.refresh_log_if_due()
+    assert requests() == 2
+    app.select_tab(panel_app.TAB_STATUS)
+    now[0] += app.p['log_refresh_interval']
+    app.refresh_log_if_due()
+    assert requests() == 2
+    app.select_tab(panel_app.TAB_SYSTEM)  # back on the page: fetched at once again
+    app.refresh_log_if_due()
+    assert requests() == 3
+    app.sup_link = FakeLink('supervisor', None)
+    now[0] += app.p['log_refresh_interval']
+    app.refresh_log_if_due()
+    assert app.sup_link.sent == [] and app.popup is None  # no "not connected" popup every few seconds
 
 
 def test_status_is_json_shaped():

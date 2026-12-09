@@ -30,6 +30,7 @@ popup_duration: 4.0    # seconds a failure or notice stays over the page (a tap 
 flash_duration: 0.5    # seconds a button stays green when its command succeeded
 confirm_timeout: 4.0   # seconds for the second tap on restart / reboot / shutdown
 log_lines: 40          # main app journal lines on the System page
+log_refresh_interval: 5.0  # seconds between fetches of that log, only while the System page is shown
 
 # battery percentage shown next to the voltage (same values as the RDK X3 global_constants.py)
 battery_min_voltage: 6.6
@@ -40,13 +41,22 @@ jetson_thermal_zone_type: 'CPU-therm'
 # When the RDK X3 shuts the robot down (Shut down here, or the robot's body buttons held together), its supervisor
 # tells the panel (robot_link.panel.MSG_POWER_OFF) and the panel powers the Jetson off after the delay. The Jetson
 # main app does it too (power_off_with_rdk_x3 in main_thread.yaml), so the Jetson goes down without the panel too.
-# It also lets Shut down power off the Jetson alone, at once, while the RDK X3 is off or unreachable; when false,
-# the panel never powers off the machine it runs on.
 shutdown_jetson_too: true
 jetson_shutdown_delay: 3.0
+
+# The panel runs on the Jetson, so some of its buttons also act on the Jetson itself: Restart app restarts the main
+# program on both boards, Reboot Jetson, and Shut down powers off the Jetson alone, at once, while the RDK X3 is off
+# or unreachable. false on the PC (windows: below), where these commands would act on the PC.
+jetson_actions: true
 # no sudo: the jetson user has no passwordless sudo, but polkit lets the user of the active desktop session power
-# off, and the panel runs inside that session (it needs its X server)
+# off and reboot, and the panel runs as that user's service
 jetson_shutdown_command: ['systemctl', 'poweroff']
+jetson_reboot_command: ['systemctl', 'reboot']
+# run in order, each waited for; reset-failed first, so it also brings back a main program that crashed too often
+# (the user service robot_main, scripts/robot_main.service)
+jetson_app_restart_commands:
+  - ['systemctl', '--user', 'reset-failed', 'robot_main']
+  - ['systemctl', '--user', 'restart', '--no-block', 'robot_main']
 
 # PC development (applied only on Windows): run the panel in a window, against the robot through an SSH tunnel.
 # Open the tunnel first, in a terminal, and keep it open:
@@ -58,3 +68,4 @@ windows:
   window_scale: 0.6
   escape_quits: true
   shutdown_jetson_too: false
+  jetson_actions: false
