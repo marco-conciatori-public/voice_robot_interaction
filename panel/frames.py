@@ -3,8 +3,9 @@ Arm camera frames for the touch panel's HUD, from the Jetson main program's fram
 (ethernet_connection/panel_frame_server.py, robot_link.panel.JETSON_FRAME_PORT).
 
 Connected only while the HUD is shown (set_wanted): the server keeps the camera open for as long as a client is
-connected, and the camera is better closed when nobody looks. Each JPEG is decoded and scaled to the HUD's size
-in this thread, so the UI loop only blits it.
+connected, and the camera is better closed when nobody looks. Each JPEG is decoded, darkened and scaled to the
+HUD's size in this thread, so the UI loop only blits it. In that order, at 32 bits a pixel and darkened by a blit
+of translucent black: ~20 ms a frame on the Jetson, against ~48 ms darkening the scaled 24-bit image.
 """
 
 import io
@@ -36,6 +37,8 @@ class FrameClient:
         self._connected_at = None
         self.error = None  # why there are no frames, for the HUD
         self._thread = None
+        self._format = None  # a 32-bit surface, the pixel format the frames are converted to
+        self._shade = None  # translucent black, as large as a frame: darkens it
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name='panel_frames', daemon=True)
@@ -106,17 +109,28 @@ class FrameClient:
             except pygame.error as e:
                 self.error = f'bad frame: {e}'
                 continue
+            image = self._darkened(image)
             with self._lock:
                 size = self._size
             if size:
                 image = self._cover(image, size)
-            if self.darken < 1:
-                level = int(255 * self.darken)
-                image.fill((level, level, level), special_flags=pygame.BLEND_RGB_MULT)
             with self._lock:
                 self._frame = (image, time.monotonic())
                 self._count += 1
             self.error = None
+
+    def _darkened(self, image):
+        """image at 32 bits a pixel, multiplied by darken."""
+        if self._format is None:
+            self._format = pygame.Surface((1, 1), 0, 32)
+        image = image.convert(self._format)
+        if self.darken < 1:
+            if self._shade is None or self._shade.get_size() != image.get_size():
+                self._shade = pygame.Surface(image.get_size(), 0, 32)
+                self._shade.fill((0, 0, 0))
+            self._shade.set_alpha(round(255 * (1 - self.darken)))
+            image.blit(self._shade, (0, 0))
+        return image
 
     @staticmethod
     def _cover(image, size):
