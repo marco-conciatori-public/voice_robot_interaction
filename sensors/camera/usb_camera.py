@@ -3,6 +3,7 @@ import time
 
 import args
 import utils
+from robot_link import thread_health
 from sensors.camera import camera_demand
 
 
@@ -123,15 +124,20 @@ class UsbCamera:
         """
         assert self.shared_variable_manager is not None, ('shared_variable_manager must be provided to use '
                                                           '"ready_latest_image".')
+        thread_health.register()
         camera_demand.request_frames(self.shared_variable_manager)
         streak_error_count = 0
         while True:
+            thread_health.beat()
             try:
                 if self.video is None:
                     if not camera_demand.camera_wanted(self.shared_variable_manager, self.idle_close_time):
                         time.sleep(self.DEMAND_POLL_INTERVAL)
                         continue
                     if not self._open_on_demand():
+                        thread_health.record_exception(
+                            exception=RuntimeError(f'could not open camera {self.video_id}'),
+                            message='USB camera')
                         time.sleep(self.REOPEN_RETRY_INTERVAL)
                         continue
                     streak_error_count = 0
@@ -146,10 +152,14 @@ class UsbCamera:
                         print('Error: could not read current frame.')
             except Exception as e:
                 streak_error_count += 1
+                thread_health.record_exception(exception=e, message='Error in USB camera')
                 if self.verbose >= 2:
                     utils.print_exception(exception=e, message='Error in USB camera')
 
             if streak_error_count >= self.max_reading_errors:
+                thread_health.record_exception(
+                    exception=RuntimeError(f'{streak_error_count} frame reads failed in a row'),
+                    message='USB camera closed')
                 print(f'Too many errors in reading usb camera frames, closing camera. Retrying on the next '
                       f'request, at most every {self.REOPEN_RETRY_INTERVAL} s.')
                 self.close_camera()

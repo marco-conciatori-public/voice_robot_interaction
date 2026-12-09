@@ -9,6 +9,7 @@ import args
 import utils
 import global_constants as gc
 from robot_link import endpoints
+from robot_link import thread_health
 from sensors.camera import camera_demand
 from google_ai_studio import tts_service
 from google_ai_studio import rate_limit_guard
@@ -89,7 +90,8 @@ class GoogleAIStudioService:
             try:
                 pcm_bytes, channels, sample_width, frame_rate = utils.read_wave_file(file_path=file_path)
             except Exception as e:
-                utils.print_exception(exception=e, message=f'Could not read the "{notice_key}" notice "{file_path}"')
+                thread_health.report_exception(exception=e,
+                                               message=f'Could not read the "{notice_key}" notice "{file_path}"')
                 continue
             if (channels, sample_width, frame_rate) != expected_format:
                 warnings.warn(f'"{file_path}" is {frame_rate} Hz, {channels} channel(s), {sample_width * 8} bit, '
@@ -138,7 +140,10 @@ class GoogleAIStudioService:
         Exception (not a bare except) so KeyboardInterrupt and SystemExit still propagate and can stop the
         process normally.
         """
+        # beats between requests and at every step of one (thresholds in configs/thread_health.yaml)
+        thread_health.register()
         while True:
+            thread_health.beat()
             try:
                 request = self.shared_variable_manager.pop_from(queue_name='reasoning_requests')
                 if request is not None:
@@ -155,8 +160,8 @@ class GoogleAIStudioService:
                     self._play_notice(self.reasoning_guard.poll_recovery())
                     time.sleep(0.2)
             except Exception as e:
-                utils.print_exception(exception=e, message='Error handling reasoning request. The request was '
-                                                           'dropped, the reasoning service is still running')
+                thread_health.report_exception(exception=e, message='Error handling reasoning request. The request '
+                                                                    'was dropped, the reasoning service is still running')
                 self._play_notice('reasoning_error')
             time.sleep(0.02)
 
@@ -192,7 +197,7 @@ class GoogleAIStudioService:
         try:
             next_contents = [self.reasoning_service.build_user_content(**request)]
         except Exception as e:
-            utils.print_exception(exception=e, message='Invalid reasoning request')
+            thread_health.report_exception(exception=e, message='Invalid reasoning request')
             self._play_notice('reasoning_error')
             return
 
@@ -203,6 +208,7 @@ class GoogleAIStudioService:
         reached_final_answer = False
         try:
             for step in range(self.max_reasoning_steps):
+                thread_health.beat()
                 call_start = time.monotonic()
                 try:
                     text, function_calls = self.reasoning_service.send(next_contents)
@@ -263,8 +269,8 @@ class GoogleAIStudioService:
         (see RateLimitGuard). Any other error is a one-off, and pausing over it would take the robot out
         of service for a problem that may not happen again.
         """
-        utils.print_exception(exception=exception,
-                              message='Error during reasoning. The request was dropped')
+        thread_health.report_exception(exception=exception,
+                                       message='Error during reasoning. The request was dropped')
         if not rate_limit_guard.is_rate_limit(exception):
             self._play_notice('reasoning_error')
             return
@@ -348,7 +354,9 @@ class GoogleAIStudioService:
         rather than held: the reasoning loop has long moved on, and speaking an answer minutes after the
         question is worse than staying silent. Their text is still printed.
         """
+        thread_health.register()
         while True:
+            thread_health.beat()
             request = self.shared_variable_manager.pop_from(queue_name='tts_requests')
             if request is not None:
                 if not self._tts_available():
@@ -370,7 +378,7 @@ class GoogleAIStudioService:
                     self._log_call_duration(call_name='TTS', start=call_start)
                 except Exception as e:
                     self._log_call_duration(call_name='TTS', start=call_start, failed=True)
-                    utils.print_exception(exception=e, message='Error in TTS service')
+                    thread_health.report_exception(exception=e, message='Error in TTS service')
                     audio_response = None
                     # A rate limit or an exhausted quota is temporary, so pause TTS for a while instead
                     # of calling the API again for every following request only to fail the same way.

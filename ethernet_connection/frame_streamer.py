@@ -5,6 +5,7 @@ import args
 import utils
 import global_constants as gc
 from robot_link import protocol
+from robot_link import thread_health
 from sensors.camera import camera_demand
 
 
@@ -49,6 +50,7 @@ class FrameStreamerClient:
         if self.verbose >= 2:
             print('Starting frame streamer client...')
         while not connection_established:
+            thread_health.beat()
             try:
                 self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 self.socket.connect((self.host, self.port))
@@ -101,6 +103,7 @@ class FrameStreamerClient:
     def _serve(self) -> None:
         """Respond to frame requests until the connection drops."""
         while self.socket:
+            thread_health.beat()
             try:
                 request = self.socket.recv(1)
                 if not request:
@@ -128,6 +131,9 @@ class FrameStreamerClient:
 
     def run_forever(self) -> None:
         """Connect, serve frames until the link drops, then reconnect. Self-healing."""
+        # in the thread health with no silence thresholds: it blocks waiting for the RDK X3 to listen (only while
+        # ROS2/VR is on) and, connected, for its requests (only while an app watches the camera)
+        thread_health.register()
         while True:
             self.connect()
             self.shared_variable_manager.add_to(queue_name='running_components', value='frame_streamer')

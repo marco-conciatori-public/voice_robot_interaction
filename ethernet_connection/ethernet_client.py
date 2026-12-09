@@ -7,6 +7,7 @@ import args
 import utils
 import global_constants as gc
 from robot_link import protocol
+from robot_link import thread_health
 
 
 class EthernetClient:
@@ -84,7 +85,7 @@ class EthernetClient:
             else:
                 handler()
         except Exception as e:
-            utils.print_exception(exception=e, message=f'Error executing command "{name}"')
+            thread_health.report_exception(exception=e, message=f'Error executing command "{name}"')
 
     def close(self) -> None:
         if self.socket:
@@ -94,7 +95,10 @@ class EthernetClient:
             self.socket = None
 
     def sender(self):
+        # one per connection: ends with it, as 'stopped' in the thread health (a send error closes the connection)
+        thread_health.register()
         while self.socket:
+            thread_health.beat()
             message_to_send = self.shared_variable_manager.pop_from(queue_name='functions_to_call')
             if message_to_send is None:
                 time.sleep(0.3)
@@ -102,9 +106,13 @@ class EthernetClient:
             else:
                 self.send_function_call(message_to_send)
                 time.sleep(0.01)
+        thread_health.mark_stopped(reason='disconnected')
 
     def receiver(self):
+        # one per connection, like the sender
+        thread_health.register()
         while self.socket:
+            thread_health.beat()
             try:
                 command = protocol.recv_command(self.socket)
             except Exception as e:
@@ -119,6 +127,7 @@ class EthernetClient:
                 self.close()
                 break
             self._dispatch(command)
+        thread_health.mark_stopped(reason='disconnected')
 
     def start(self):
         """Connect, then serve the channel until the link drops. Blocks for the whole connection."""

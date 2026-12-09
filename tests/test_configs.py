@@ -143,6 +143,42 @@ class TestServiceInterfaceConfig:
         assert config['max_reasoning_steps'] >= 2
 
 
+class TestThreadHealthConfig:
+    """
+    The silence thresholds of the touch panel's Threads page (thread_health.yaml), keyed by thread name. A name
+    that drifts from the code is not an error anywhere: the thread silently loses its thresholds.
+    """
+
+    @pytest.fixture
+    def config(self):
+        return load_config('thread_health.yaml')
+
+    @pytest.fixture
+    def source(self):
+        project = CONFIG_FOLDER.parent
+        return '\n'.join(path.read_text(encoding='utf-8') for path in project.rglob('*.py')
+                         if not {'.venv', 'tests'} & set(path.relative_to(project).parts))
+
+    def test_every_configured_thread_is_named_in_the_code(self, config, source):
+        for name in config['threads']:
+            # robot_link Links name their thread link_<name>
+            named = f"'{name}'" in source or (name.startswith('link_') and f"Link('{name[5:]}'" in source)
+            assert named, f'no thread named {name!r} in the code'
+
+    def test_warning_comes_before_error(self, config):
+        for name, thresholds in config['threads'].items():
+            warn, error = thresholds['warn_after'], thresholds['error_after']
+            assert (warn is None) == (error is None), name
+            assert warn is None or 0 < warn <= error, name
+
+    @pytest.mark.parametrize('name', ['reasoning_service', 'tts_service'])
+    def test_a_slow_gemini_answer_is_not_a_hung_thread(self, config, name):
+        # one call may legitimately take up to request_timeout (0: no limit, then silence must never count)
+        timeout = load_config('service_interface.yaml')['request_timeout']
+        warn = config['threads'][name]['warn_after']
+        assert warn is None if timeout == 0 else warn is None or warn > timeout
+
+
 class TestCameraOnDemandConfig:
     """
     The arm camera is opened only when needed, and its timings live in three files. Re-opening a closed

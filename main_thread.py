@@ -3,11 +3,11 @@ import threading
 import subprocess
 
 import args
-import utils
 import global_constants as gc
 from robot_link import panel
 from robot_link import endpoints
-from robot_link.status_link import Link
+from robot_link import thread_health
+from robot_link.status_link import Link, StatusServer
 from sensors.camera.usb_camera import UsbCamera
 from hardware_interaction import HardwareInteraction
 from thread_shared_variables import SharedVariableManager
@@ -26,6 +26,14 @@ def main_thread(**kwargs):
     parameters = args.import_args(yaml_path=gc.CONFIG_FOLDER_PATH + 'main_thread.yaml', **kwargs)
     verbose = parameters['verbose']
     enable_voice_interaction = parameters['enable_voice_interaction']
+
+    # Every long-lived thread reports to the thread health registry (robot_link.thread_health); the touch panel's
+    # Threads page shows it, read from the status server below. This thread is one of them, under its own name.
+    threading.current_thread().name = 'main_loop'
+    thread_health.configure(yaml_path=gc.CONFIG_FOLDER_PATH + 'thread_health.yaml')
+    thread_health.register()
+    thread_health.start_monitor()
+    start_panel_status_server(verbose=verbose)
 
     # Initialize the shared variable manager
     shared_variable_manager = SharedVariableManager(verbose=verbose)
@@ -137,6 +145,7 @@ def main_thread(**kwargs):
         # exit()
 
     while True:
+        thread_health.beat()
         if enable_voice_interaction:
             audio_to_play = shared_variable_manager.pop_from(queue_name='audio_to_play')
             if audio_to_play is not None:
@@ -164,7 +173,7 @@ def start_power_off_listener(command: list, verbose: int = 0) -> Link:
         try:
             subprocess.Popen(command)
         except Exception as e:
-            utils.print_exception(exception=e, message='Jetson power off failed')
+            thread_health.report_exception(exception=e, message='Jetson power off failed')
 
     link = Link('power_off', endpoints.ROBOT_HOST, endpoints.SUPERVISOR_PORT, panel.MSG_SYSTEM_STATUS,
                 panel.SUPERVISOR_HEARTBEAT_TIMEOUT, retry_interval=5.0,
@@ -172,6 +181,28 @@ def start_power_off_listener(command: list, verbose: int = 0) -> Link:
                 verbose=min(verbose, 1), on_message={panel.MSG_POWER_OFF: power_off})
     link.start()
     return link
+
+
+def start_panel_status_server(verbose: int = 0) -> StatusServer:
+    """
+    The thread health of this program, for the touch panel's Threads page (robot_link.panel.MSG_JETSON_APP_STATUS),
+    on the Jetson itself: the panel runs here too. Its heartbeat also tells the panel that this program is running.
+    """
+    start_time = time.time()
+
+    def build_status(seq: int) -> dict:
+        threads = thread_health.snapshot()
+        summary = {}
+        for row in threads:
+            summary[row['state']] = summary.get(row['state'], 0) + 1
+        return {'seq': seq, 'time': time.time(), 'uptime': round(time.time() - start_time, 1),
+                'threads': threads, 'threads_summary': summary}
+
+    server = StatusServer('panel_status_server', endpoints.JETSON_APP_HOST, endpoints.JETSON_APP_PORT,
+                          panel.MSG_JETSON_APP_STATUS, build_status, panel.JETSON_APP_STATUS_INTERVAL,
+                          verbose=min(verbose, 1))
+    server.start()
+    return server
 
 
 def keep_restarting_ethernet_client(shared_variable_manager: SharedVariableManager,
@@ -183,7 +214,9 @@ def keep_restarting_ethernet_client(shared_variable_manager: SharedVariableManag
     It used to stop retrying after the first normal disconnection, leaving the command channel down (voice
     function calls failed) until the Jetson app was restarted.
     """
+    thread_health.register()
     while True:
+        thread_health.beat()
         try:
             ethernet_client = EthernetClient(
                 shared_variable_manager=shared_variable_manager,
@@ -192,7 +225,7 @@ def keep_restarting_ethernet_client(shared_variable_manager: SharedVariableManag
             )
             ethernet_client.start()
         except Exception as e:
-            utils.print_exception(exception=e, message='Ethernet client failed')
+            thread_health.report_exception(exception=e, message='Ethernet client failed')
         if verbose >= 1:
             print('Ethernet client disconnected. Reconnecting in 5 seconds...')
         time.sleep(5)

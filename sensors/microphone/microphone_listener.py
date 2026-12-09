@@ -6,6 +6,7 @@ import threading
 import args
 import utils
 import global_constants as gc
+from robot_link import thread_health
 from voice_status_led import VoiceStatusLed
 from ethernet_connection.mic_stream_client import MicStreamClient
 
@@ -61,8 +62,11 @@ class MicrophoneListener:
         if self.verbose >= 2:
             print('Starting to listen to the microphone stream from the RDK X3...')
 
+        # in the thread health with no silence thresholds: read_frame blocks while the RDK X3 is unreachable
+        thread_health.register()
         while True:
             is_voice, pcm_bytes = self.mic_client.read_frame()
+            thread_health.beat()
             if is_voice:  # button held
                 if self._awaiting_release:
                     # the safety cap already finalized this hold; wait for the release before recording again

@@ -1,0 +1,55 @@
+verbose: 1
+
+# Thread health of the Jetson main program (robot_link/thread_health.py, read by main_thread.py), shown on the
+# touch panel's Threads page. Same settings as the RDK X3 main app's configs/thread_health.yaml.
+
+# Print every thread state change (ok -> warning -> error, ...) to the log (output/main_thread.log)
+log_transitions: true
+check_interval: 1.0 # seconds between two checks of the transition log
+
+# A running thread stays 'warning' for this long after it records an error and carries on. Only Jetson-side
+# errors are recorded (camera, I2C board, Gemini, notice clips): an unreachable RDK X3 is not, the panel says it.
+recent_error_window: 60 # seconds
+
+# Silence thresholds (seconds without a beat) for threads not listed below. null = silence never counts:
+# only whether the thread is alive and the errors it records.
+default_warn_after: null
+default_error_after: null
+
+# Per-thread thresholds, keyed by thread name. Silence is counted from when the thread registers, so the
+# thresholds must also cover the thread's start-up. Threads that block waiting for the RDK X3 (a connection, a
+# request, a microphone frame) use null: while it is off, being silent is their normal state.
+threads:
+  main_loop:  # 0.25 s loop; sending a long answer to the speakers can take a while
+    warn_after: 60
+    error_after: 180
+  usb_camera:  # 0.1 s poll while closed, one frame per loop while open; opening takes ~2 s
+    warn_after: 10
+    error_after: 30
+  reasoning_service:  # beats between requests and at each step; one step waits up to request_timeout (120 s)
+    warn_after: 150   # for Gemini (service_interface.yaml), then acts and waits for the camera
+    error_after: 300
+  tts_service:  # one TTS call waits up to request_timeout (120 s)
+    warn_after: 150
+    error_after: 300
+  ethernet_client_sender:  # 0.3 s poll of the function calls to send
+    warn_after: 10
+    error_after: 30
+  ethernet_client:  # (re)connects, then waits for the connection to end
+    warn_after: null
+    error_after: null
+  ethernet_client_receiver:  # blocks in recv() until the RDK X3 sends a command
+    warn_after: null
+    error_after: null
+  frame_streamer:  # waits for the RDK X3 to listen (ROS2/VR on), then for its frame requests
+    warn_after: null
+    error_after: null
+  microphone_listener:  # blocks until a microphone frame arrives from the RDK X3
+    warn_after: null
+    error_after: null
+  link_power_off:  # the RDK X3 supervisor's power-off notice (robot_link Link)
+    warn_after: null
+    error_after: null
+  panel_status_server:  # blocks in accept()
+    warn_after: null
+    error_after: null
