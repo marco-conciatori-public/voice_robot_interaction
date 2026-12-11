@@ -51,7 +51,7 @@ jetson_thermal_zone_type: 'CPU-therm'
 
 # What the screen shows (panel/screen_modes.py): the face (mantis eyes) or the HUD when idle, the app's pages after
 # a touch, and it sleeps when nothing happens.
-start_screen: 'eyes'   # the idle display at start: eyes or hud (the app's Eyes and HUD buttons switch it)
+start_screen: 'eyes'   # the idle display at start and after a sleep: eyes or hud (the Eyes and HUD buttons switch it)
 app_timeout: 20.0      # seconds without a touch before the app gives way to the eyes (or the HUD); 0 = never
 # seconds with no touch and no robot activity (a command from any controller, the wheels turning, the voice, a
 # vision target in view) before the eyes close and the display goes off; 0 = never

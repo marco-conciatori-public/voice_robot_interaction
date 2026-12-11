@@ -269,7 +269,7 @@ def test_a_touch_while_asleep_only_wakes_it_up():
     screen.update(130)
     screen.update(140)
     assert screen.touched(141) is True  # the panel must not act on it
-    assert screen.update(141) == [screen_modes.DISPLAY_ON] and screen.mode == HUD
+    assert screen.update(141) == [screen_modes.DISPLAY_ON] and screen.mode == HUD  # the start display
     assert screen.touched(142) is False
 
 
@@ -279,6 +279,27 @@ def test_a_touch_while_the_eyes_close_only_wakes_it_up():
     assert screen.falling_asleep()
     assert screen.touched(122) is True
     assert screen.update(122) == [] and screen.mode == EYES and screen.display_on
+
+
+def test_falling_asleep_ends_the_hud():
+    screen = ScreenModes(EYES, app_timeout=20, sleep_after=120, sleep_animation=3, now=0)
+    screen.show(HUD, 1)
+    screen.update(121)
+    assert screen.mode == SLEEP
+    screen.note_activity(130)
+    screen.update(130)
+    assert screen.mode == EYES and screen.idle_display == EYES
+    screen.open_app(131)
+    screen.update(152)
+    assert screen.mode == EYES  # the app gives way to the eyes too
+
+
+def test_a_panel_started_on_the_hud_wakes_on_the_hud():
+    screen = ScreenModes(HUD, app_timeout=20, sleep_after=120, sleep_animation=3, now=0)
+    screen.update(121)
+    screen.touched(130)
+    screen.update(130)
+    assert screen.mode == HUD
 
 
 def test_sleep_after_zero_never_sleeps():
