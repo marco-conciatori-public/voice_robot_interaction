@@ -511,6 +511,86 @@ def test_threads_page_never_hides_a_problem_behind_a_healthy_thread():
     assert any('not ok' in text for text in drawn)
 
 
+def touch(app, kind, logical_point, **extra):
+    """A touch event at a point of the logical surface, as the display reports it."""
+    native = ui.native_rect((logical_point[0], logical_point[1], 1, 1), app.logical, app.rotation).topleft
+    native = (round(native[0] * app.window_scale), round(native[1] * app.window_scale))
+    pygame.event.post(pygame.event.Event(kind, pos=native, **extra))
+
+
+def drag(app, start, end, steps=4):
+    pygame.event.clear()
+    touch(app, pygame.MOUSEBUTTONDOWN, start, button=1)
+    for step in range(1, steps + 1):
+        point = (start[0] + (end[0] - start[0]) * step // steps, start[1] + (end[1] - start[1]) * step // steps)
+        touch(app, pygame.MOUSEMOTION, point, rel=(0, 0), buttons=(1, 0, 0))
+    touch(app, pygame.MOUSEBUTTONUP, end, button=1)
+    app.handle_events()
+
+
+def drawn_texts(app, monkeypatch) -> list:
+    drawn = []
+    original = ui.draw_text
+
+    def spy(surface, font, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(surface, font, text, *args, **kwargs)
+
+    monkeypatch.setattr(ui, 'draw_text', spy)
+    app.draw()
+    monkeypatch.setattr(ui, 'draw_text', original)
+    return drawn
+
+
+@pytest.mark.parametrize('rotation', [0, 90])
+def test_a_long_thread_list_scrolls_under_a_finger(monkeypatch, rotation):
+    app = make_app(rotation)
+    app.select_tab(panel_app.TAB_THREADS)
+    many = [{'name': 'zz_task_%02d' % i, 'state': 'ok', 'reason': '', 'seconds_since_beat': 0.1, 'last_error': None}
+            for i in range(30)]
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, threads=ROBOT_STATUS['threads'] + many))
+    texts = drawn_texts(app, monkeypatch)
+    assert 'task_serial_receive' in texts and 'zz_task_29' not in texts
+    assert any(text.startswith('+') and 'more below' in text for text in texts)
+    rect, limit = app.thread_lists['RDK X3']
+    assert limit > 0
+    # the finger up, by more than the whole list: its end, no further
+    start = (rect.centerx, rect.bottom - app.geometry.mm(8))
+    drag(app, start, (start[0], start[1] - 3 * limit))
+    assert app.thread_scroll['RDK X3'] == limit and app.drag is None
+    texts = drawn_texts(app, monkeypatch)
+    assert 'zz_task_29' in texts and 'task_serial_receive' not in texts
+    assert any(text.startswith('end of the list') for text in texts)
+    # and back down: the top again, where the problems are
+    drag(app, start, (start[0], start[1] + 3 * limit))
+    assert app.thread_scroll['RDK X3'] == 0
+    assert 'task_serial_receive' in drawn_texts(app, monkeypatch)
+
+
+def test_a_thread_list_that_fits_does_not_scroll(monkeypatch):
+    app = make_app(90)
+    app.select_tab(panel_app.TAB_THREADS)
+    app.draw()
+    rect, limit = app.thread_lists['Jetson']
+    assert limit == 0
+    drag(app, rect.center, (rect.centerx, rect.top))
+    assert app.thread_scroll.get('Jetson', 0) == 0
+
+
+def test_the_threads_page_opens_at_the_top_and_a_drag_elsewhere_scrolls_nothing(monkeypatch):
+    app = make_app(90)
+    app.select_tab(panel_app.TAB_THREADS)
+    app.draw()
+    app.thread_scroll['RDK X3'] = 30
+    app.select_tab(panel_app.TAB_STATUS)
+    app.select_tab(panel_app.TAB_THREADS)
+    assert app.thread_scroll == {}
+    app.draw()
+    stop = {button.key: button for button in app.buttons}['stop'].rect
+    drag(app, stop.center, (stop.centerx, stop.top))
+    assert app.drag is None and app.thread_scroll['RDK X3'] == 0
+
+
 @pytest.mark.parametrize('shutdown_jetson_too', [True, False])
 def test_landscape_cuts_no_text(monkeypatch, shutdown_jetson_too):
     """Landscape is the mounting: with ordinary values no page shortens a text with '...'."""

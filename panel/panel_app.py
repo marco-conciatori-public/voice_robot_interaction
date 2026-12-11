@@ -12,8 +12,8 @@ What it shows (panel/screen_modes.py): by default the robot's face, mantis eyes 
 touch opens the app's pages; 20 s without a touch bring the face back. With nothing happening for 2 minutes the
 eyes close and the display goes off.
 
-Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's), System
-(log, restart, reboots, shutdown).
+Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's; a list
+longer than the page scrolls with a finger), System (log, restart, reboots, shutdown).
 Dangerous actions need a second tap within confirm_timeout seconds. The System page's buttons also act on the
 Jetson itself (jetson_actions): Restart app restarts the main program on both boards, Reboot Jetson; with the
 RDK X3 unreachable, Restart app and Shut down act on the Jetson alone.
@@ -240,6 +240,9 @@ class PanelApp:
         self.log_lines = []
         self.log_requested_at = None
         self.jetson_shutdown_at = None
+        self.thread_scroll = {}  # Threads page: section title -> pixels its rows are scrolled by
+        self.thread_lists = {}  # section title -> (its rect, how far its rows can scroll), as last drawn
+        self.drag = None  # a finger dragging a thread list: (section title, start y, its scroll at the start)
 
         # the face and the HUD
         now = time.monotonic()
@@ -389,10 +392,12 @@ class PanelApp:
 
     # ------------------------------------------------------------------ input
 
-    def button_at(self, window_point: tuple):
+    def logical_point(self, window_point: tuple) -> tuple:
         x, y = window_point
-        point = (x / self.window_scale, y / self.window_scale)
-        point = ui.to_logical(point, self.logical, self.rotation)
+        return ui.to_logical((x / self.window_scale, y / self.window_scale), self.logical, self.rotation)
+
+    def button_at(self, window_point: tuple):
+        point = self.logical_point(window_point)
         for button in self.buttons:
             if button.hit(point):
                 return button
@@ -406,6 +411,7 @@ class PanelApp:
                 return False
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 now = time.monotonic()
+                self.drag = None
                 if self.screen.touched(now):
                     # it only wakes the screen up: asleep, nothing under the finger was meant to be tapped
                     self.pressed_key = None
@@ -415,8 +421,17 @@ class PanelApp:
                     # a touch on the face or the HUD (not on a popup) opens the app; its release then finds no
                     # pressed button, so it does not tap whatever is under the finger in the app
                     self.screen.open_app(now)
+                elif button is None and self.screen.mode == APP:
+                    self.start_drag(self.logical_point(event.pos))
                 self.pressed_key = button.key if button is not None else None
+            elif event.type == pygame.MOUSEMOTION and self.drag is not None:
+                if not event.buttons[0]:
+                    self.drag = None  # the release was lost
+                    continue
+                self.screen.touched(time.monotonic())  # a long drag is a touch too: the app stays
+                self.continue_drag(self.logical_point(event.pos))
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                self.drag = None
                 button = self.button_at(event.pos)
                 if button is not None and button.key == self.pressed_key:
                     self.action_key = button.key
@@ -428,6 +443,23 @@ class PanelApp:
                         self.action_key = None
                 self.pressed_key = None
         return True
+
+    def start_drag(self, point: tuple) -> None:
+        """A finger down on a thread list of the Threads page: moving it scrolls the list (continue_drag)."""
+        if self.tab != TAB_THREADS:
+            return
+        for title, (rect, limit) in self.thread_lists.items():
+            if limit and rect.collidepoint(point):
+                self.drag = (title, point[1], self.thread_scroll.get(title, 0))
+                return
+
+    def continue_drag(self, point: tuple) -> None:
+        title, start_y, start = self.drag
+        if self.screen.mode != APP or self.tab != TAB_THREADS or title not in self.thread_lists:
+            self.drag = None
+            return
+        # the rows follow the finger: up shows the ones below
+        self.thread_scroll[title] = max(0, min(self.thread_lists[title][1], start + start_y - point[1]))
 
     # ------------------------------------------------------------------ layout
 
@@ -830,6 +862,8 @@ class PanelApp:
     def select_tab(self, tab: str) -> None:
         self.tab = tab
         self.confirm_key = None
+        if tab == TAB_THREADS:
+            self.thread_scroll = {}  # opens at the top, where the problems are
         if tab == TAB_SYSTEM:
             self.log_requested_at = None  # fetched again at once
 
@@ -1140,6 +1174,7 @@ class PanelApp:
             # the link alert strip covers the bottom of the page (draw_link_alert): the Jetson rows stay above it
             area = pygame.Rect(area.left, area.top, area.width, area.height - mm(6) - gap)
         sections = self.thread_sections()
+        self.thread_lists = {}
         row_height = mm(self.p['row_mm'])
         header_height = mm(6)
         if area.width >= mm(70) and area.width > area.height:
@@ -1171,39 +1206,66 @@ class PanelApp:
         header = '  '.join(f'{state} {summary[state]}' for state in ('error', 'warning', 'stopped', 'ok')
                            if summary.get(state))
         ui.draw_text(self.surface, self.font, header or 'no threads', ui.TEXT, (x, centre), max_width=area.right - x)
-        left, right, column_width = area.left, area.right, area.width
-        y = area.top + header_height
-        hidden = []
-        for index, row in enumerate(threads):
-            lines = self.thread_lines(row)
-            # the last row is kept for the "+N more" line, unless every thread fits
-            rest = sum(self.thread_lines(other) for other in threads[index:]) * row_height
-            if y + rest > area.bottom and y + lines * row_height > area.bottom - row_height:
-                # hide this row and every row after it: a shorter, healthier row further down must never
-                # take the place of a problem row that did not fit
-                hidden = threads[index:]
-                break
-            centre = y + row_height // 2
-            colour = ui.STATE_COLOURS.get(row.get('state'), ui.GREY)
-            pygame.draw.circle(self.surface, colour, (left + mm(1.5), centre), mm(1.2))
-            # time since the last beat, only where it means something: a healthy thread that waits for events
-            # (a button, a connection) is legitimately silent for hours
-            since = row.get('seconds_since_beat')
-            show_since = row.get('state') != 'ok' and since is not None
-            ui.draw_text(self.surface, self.font, row.get('name', '?'), ui.TEXT, (left + mm(4), centre),
-                         max_width=column_width - mm(4) - (mm(8) if show_since else 0))
-            if show_since:
-                ui.draw_text(self.surface, self.small_font, f'{since:.0f}s', ui.TEXT_DIM, (right, centre), 'right')
-            if lines == 2:
-                detail = row.get('reason') or row.get('last_error')
-                ui.draw_text(self.surface, self.small_font, detail, colour,
-                             (left + mm(4), centre + row_height), max_width=column_width - mm(4))
-            y += lines * row_height
-        if hidden:
-            not_ok = sum(1 for row in hidden if row.get('state') != 'ok')
+        rows = pygame.Rect(area.left, area.top + header_height, area.width, area.height - header_height)
+        heights = [self.thread_lines(row) * row_height for row in threads]
+        total = sum(heights)
+        if total <= rows.height:
+            view, limit = rows, 0
+        else:
+            # too many to fit: they scroll under a finger (start_drag), with a scroll bar on the right, and the
+            # bottom row says what is further down. Worst first, so the problems are at the top, where it opens.
+            view = pygame.Rect(rows.left, rows.top, rows.width - mm(2.5), rows.height - row_height)
+            limit = total - view.height
+        scroll = max(0, min(limit, self.thread_scroll.get(title, 0)))
+        self.thread_scroll[title] = scroll
+        self.thread_lists[title] = (area, limit)
+        previous_clip = self.surface.get_clip()
+        self.surface.set_clip(view.clip(previous_clip))
+        y = view.top - scroll
+        below = []
+        for row, height in zip(threads, heights):
+            if y + height > view.bottom:
+                below.append(row)
+            if y + height > view.top and y < view.bottom:
+                self.draw_thread_row(view, y, row, row_height)
+            y += height
+        self.surface.set_clip(previous_clip)
+        if not limit:
+            return
+        track = pygame.Rect(rows.right - mm(1), view.top, mm(1), view.height)
+        thumb = pygame.Rect(track.left, 0, track.width, max(mm(4), view.height * view.height // total))
+        thumb.top = track.top + (track.height - thumb.height) * scroll // limit
+        pygame.draw.rect(self.surface, ui.PANEL, track, border_radius=track.width // 2)
+        pygame.draw.rect(self.surface, ui.TEXT_DIM, thumb, border_radius=track.width // 2)
+        hint_y = rows.bottom - row_height // 2
+        if below:
+            not_ok = sum(1 for row in below if row.get('state') != 'ok')
             ui.draw_text(self.surface, self.small_font,
-                         f'+{len(hidden)} more, ' + (f'{not_ok} not ok' if not_ok else 'all ok'),
-                         ui.YELLOW if not_ok else ui.TEXT_DIM, (area.left, area.bottom - row_height // 2))
+                         f'+{len(below)} more below, ' + (f'{not_ok} not ok' if not_ok else 'all ok') + ' · drag up',
+                         ui.YELLOW if not_ok else ui.TEXT_DIM, (rows.left, hint_y), max_width=rows.width)
+        else:
+            ui.draw_text(self.surface, self.small_font, f'end of the list, {len(threads)} threads', ui.TEXT_DIM,
+                         (rows.left, hint_y), max_width=rows.width)
+
+    def draw_thread_row(self, view, y: int, row: dict, row_height: int) -> None:
+        """One thread at y in view: its state, name, and for a problem the time since its last beat and why."""
+        mm = self.geometry.mm
+        left, right, column_width = view.left, view.right, view.width
+        centre = y + row_height // 2
+        colour = ui.STATE_COLOURS.get(row.get('state'), ui.GREY)
+        pygame.draw.circle(self.surface, colour, (left + mm(1.5), centre), mm(1.2))
+        # time since the last beat, only where it means something: a healthy thread that waits for events
+        # (a button, a connection) is legitimately silent for hours
+        since = row.get('seconds_since_beat')
+        show_since = row.get('state') != 'ok' and since is not None
+        ui.draw_text(self.surface, self.font, row.get('name', '?'), ui.TEXT, (left + mm(4), centre),
+                     max_width=column_width - mm(4) - (mm(8) if show_since else 0))
+        if show_since:
+            ui.draw_text(self.surface, self.small_font, f'{since:.0f}s', ui.TEXT_DIM, (right, centre), 'right')
+        if self.thread_lines(row) == 2:
+            detail = row.get('reason') or row.get('last_error')
+            ui.draw_text(self.surface, self.small_font, detail, colour,
+                         (left + mm(4), centre + row_height), max_width=column_width - mm(4))
 
     def draw_system(self, area, gap) -> None:
         mm = self.geometry.mm
@@ -1284,7 +1346,7 @@ class PanelApp:
     def frame_rate(self) -> float:
         mode = self.screen.mode
         if mode == APP:
-            return self.p['fps']
+            return self.p['scroll_fps'] if self.drag is not None else self.p['fps']
         if mode == HUD:
             # with no camera and no lidar, the HUD can be still for a long time
             return self.p['hud_fps'] if self.face_moving else self.p['face_idle_fps']

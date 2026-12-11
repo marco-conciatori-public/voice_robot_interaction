@@ -24,6 +24,7 @@ hide_cursor: true
 window_scale: 1.0
 escape_quits: false    # Esc key closes the panel (PC development)
 fps: 10                # frame rate of the app's pages
+scroll_fps: 20         # while a finger drags a list (Threads page), so it follows smoothly
 face_fps: 20           # of the eyes while they move (a frame is drawn only when something changed)
 face_idle_fps: 8       # while they are still: how soon a blink or a glance starts
 hud_fps: 10
