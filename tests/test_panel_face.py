@@ -273,11 +273,11 @@ def test_a_touch_while_asleep_only_wakes_it_up():
     assert screen.touched(142) is False
 
 
-def test_a_touch_while_the_eyes_close_wakes_it_and_may_act():
+def test_a_touch_while_the_eyes_close_only_wakes_it_up():
     screen = ScreenModes(EYES, app_timeout=20, sleep_after=120, sleep_animation=3, now=0)
     screen.update(121)
     assert screen.falling_asleep()
-    assert screen.touched(122) is False  # STOP still shows: it must work
+    assert screen.touched(122) is True
     assert screen.update(122) == [] and screen.mode == EYES and screen.display_on
 
 
@@ -351,41 +351,35 @@ def test_a_tap_on_the_face_opens_the_app_without_tapping_a_button_there(robot_st
     assert app.app_link.sent == []
 
 
-def test_stop_works_on_the_face_and_leaves_the_face(robot_status):
-    app = make_app(90, mode=EYES)
+@pytest.mark.parametrize('mode', [EYES, HUD])
+def test_the_face_and_the_hud_have_no_stop_and_a_tap_where_it_was_opens_the_app(robot_status, mode):
+    app = make_app(90, mode=mode)
     app.app_link = FakeLink('main_app', robot_status)
     app.draw()
-    stop = {button.key: button for button in app.buttons}['stop'].rect.center
-    tap(app, stop)
-    assert app.app_link.sent == [(panel.CMD_STOP, None)] and app.screen.mode == EYES
-
-
-def test_a_touch_that_wakes_the_screen_does_not_press_stop(robot_status, fake_subprocess):
-    app = make_app(90, mode=EYES)
-    app.app_link = FakeLink('main_app', robot_status)
+    assert app.face_area() == pygame.Rect((0, 0), app.logical) and app.buttons == []
+    app.screen.open_app(time.monotonic())
     app.draw()
     stop = {button.key: button for button in app.buttons}['stop'].rect.center
-    app.screen.mode, app.screen.asleep_since, app.screen.display_on = SLEEP, time.monotonic(), False
+    app.screen.show(mode, time.monotonic())
     app.draw()
-    assert app.buttons == []
     tap(app, stop)
-    assert app.app_link.sent == []
-    app.update_screen()
-    assert app.screen.mode == EYES
-    assert fake_subprocess.ran == app.p['display_on_commands']
+    assert app.screen.mode == APP and app.app_link.sent == []
 
 
-def test_stop_works_while_the_eyes_close(robot_status):
+@pytest.mark.parametrize('display_on', [False, True])  # dark, or the eyes still closing
+def test_a_touch_that_wakes_the_screen_does_nothing_else(robot_status, fake_subprocess, display_on):
     app = make_app(90, mode=EYES)
     app.app_link = FakeLink('main_app', robot_status)
     now = time.monotonic()
-    app.screen.mode, app.screen.asleep_since, app.screen.last_activity = SLEEP, now, now - 200
+    app.screen.mode, app.screen.asleep_since, app.screen.display_on = SLEEP, now, display_on
+    app.screen.last_activity = now - 200
     app.draw()
-    stop = {button.key: button for button in app.buttons}['stop'].rect.center
-    tap(app, stop)
-    assert app.app_link.sent == [(panel.CMD_STOP, None)]
+    assert app.buttons == []
+    tap(app, (10, 10))
+    assert app.app_link.sent == [] and app.screen.mode == SLEEP
     app.update_screen()
     assert app.screen.mode == EYES
+    assert fake_subprocess.ran == ([] if display_on else app.p['display_on_commands'])
 
 
 def test_falling_asleep_switches_the_display_off(monkeypatch, fake_subprocess):
@@ -442,11 +436,7 @@ def test_the_face_and_the_hud_draw(rotation, connected, mode, robot_status):
         app.app_link = FakeLink('main_app', robot_status)
     app.update_screen()
     app.draw()
-    keys = [button.key for button in app.buttons]
-    assert keys == ['stop']
-    width, height = app.logical
-    stop = app.buttons[0].rect
-    assert stop.left >= 0 and stop.top >= 0 and stop.right <= width and stop.bottom <= height
+    assert app.buttons == []
 
 
 def test_the_hud_draws_every_widget(robot_status):
@@ -457,7 +447,7 @@ def test_the_hud_draws_every_widget(robot_status):
                  lidar={'sector_angle': 20, 'range': 2.0, 'distances': [None, 0.4] + [None] * 16})
     app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=robot))
     app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, voice=voice('listening', 0.5)))
-    frame = pygame.Surface(app.face_area()[0].size)
+    frame = pygame.Surface(app.face_area().size)
     frame.fill((90, 60, 30))
     app.frames.latest = lambda: (frame, 1.0)
     app.frames.frame_rate = lambda: 6.0
@@ -503,7 +493,7 @@ def test_the_hud_presents_only_what_changed(monkeypatch):
     presented = []
     monkeypatch.setattr(app, 'present_full', lambda: presented.append('full'))
     monkeypatch.setattr(app, 'present_areas', lambda rects: presented.append(list(rects)))
-    area = app.face_area()[0]
+    area = app.face_area()
     parts = app.hud.part_rects(app.hud.layout(area))
     assert all(area.contains(rect) for rect in parts.values())
 
@@ -537,7 +527,7 @@ def test_no_hud_part_is_cut_by_its_rect(monkeypatch):
                    frame_note='connection refused by the frame server', alert=('RDK X3 unreachable', ui.RED))
     for rotation in (90, 0):
         app = make_app(rotation, mode=HUD)
-        area = app.face_area()[0]
+        area = app.face_area()
         clipped, whole = pygame.Surface(app.logical), pygame.Surface(app.logical)
         app.hud.draw(clipped, area, data, 0.0)
         # the horizon stays in its box on purpose: tilted, its line would run over the gauges below

@@ -2,14 +2,15 @@
 Touch panel of the robot, run on the Jetson (endpoints on the RDK X3: yahboom_rdk_x3_robot panel_server.py and supervisor/;
 on the Jetson: the main program's status server, main_thread.py).
 
-Shows the robot and system state and offers settings, toggles and recovery actions, with a STOP button that is
-always visible. It never touches robot hardware: every action is a command to one of the two servers on the
+Shows the robot and system state and offers settings, toggles and recovery actions, with a STOP button on every
+page. It never touches robot hardware: every action is a command to one of the two servers on the
 RDK X3 (the main app's panel endpoint and the supervisor, see robot_link/status_link.py and robot_link/panel.py).
 
 What it shows (panel/screen_modes.py): by default the robot's face, mantis eyes whose mood follows the robot
 (panel/eyes.py, panel/mood.py); or, chosen with the HUD button, the arm camera with the robot's data over it
-(panel/hud.py, frames from the Jetson main program: panel/frames.py). A touch opens the app's pages; 20 s without
-a touch bring the face back. With nothing happening for 2 minutes the eyes close and the display goes off.
+(panel/hud.py, frames from the Jetson main program: panel/frames.py). Both take the whole screen, without STOP. A
+touch opens the app's pages; 20 s without a touch bring the face back. With nothing happening for 2 minutes the
+eyes close and the display goes off.
 
 Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's), System
 (log, restart, reboots, shutdown).
@@ -406,12 +407,12 @@ class PanelApp:
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 now = time.monotonic()
                 if self.screen.touched(now):
-                    # it only wakes the screen up: the display was dark
+                    # it only wakes the screen up: asleep, nothing under the finger was meant to be tapped
                     self.pressed_key = None
                     continue
                 button = self.button_at(event.pos)
                 if button is None and self.screen.mode in screen_modes.IDLE_DISPLAYS:
-                    # a touch on the face or the HUD (not on STOP) opens the app; its release then finds no
+                    # a touch on the face or the HUD (not on a popup) opens the app; its release then finds no
                     # pressed button, so it does not tap whatever is under the finger in the app
                     self.screen.open_app(now)
                 self.pressed_key = button.key if button is not None else None
@@ -457,13 +458,8 @@ class PanelApp:
         return {'top': top, 'tabs': tabs, 'content': content, 'stop': stop, 'displays': displays, 'gap': gap}
 
     def face_area(self):
-        """(area, STOP rect) of the face and the HUD: the whole screen but STOP's column (or row)."""
-        areas = self.layout()
-        stop = areas['stop']
-        width, height = self.logical
-        if self.landscape:
-            return pygame.Rect(0, 0, stop.left - areas['gap'] // 2, height), stop
-        return pygame.Rect(0, 0, width, stop.top - areas['gap'] // 2), stop
+        """The face's and the HUD's area: the whole screen (STOP is on the app's pages only)."""
+        return pygame.Rect((0, 0), self.logical)
 
     # ------------------------------------------------------------------ drawing
 
@@ -535,13 +531,10 @@ class PanelApp:
     # ------------------------------------------------------------------ face, HUD, sleep
 
     def screen_state(self) -> tuple:
-        """What the face and the HUD show besides the eyes and the camera: when it changes, the whole screen is
-        presented again (otherwise only the eyes or the HUD area)."""
-        connected = self.app_link.state() != status_link.STATE_DOWN
-        now = time.monotonic()
-        stop_flash = self.flash.get('stop', 0) > now
-        popup = self.popup[:2] if self.popup is not None and now <= self.popup[2] else None
-        return connected, self.pressed_key, stop_flash, popup
+        """What the face and the HUD show over themselves, a popup: when it changes, the whole screen is presented
+        again (otherwise only the parts that changed)."""
+        popup = self.popup[:2] if self.popup is not None and time.monotonic() <= self.popup[2] else None
+        return (popup,)
 
     def face_texts(self):
         """(footer, alert): the robot's mode and battery, and what is wrong (a link down, threads in error)."""
@@ -572,14 +565,14 @@ class PanelApp:
         """Where the face's parts go (fixed for the screen, so worked out once)."""
         if self._face_rects is None:
             mm = self.geometry.mm
-            area, stop = self.face_area()
+            area = self.face_area()
             inner = area.inflate(-2 * mm(2.5), -2 * mm(2))
             caption_band, footer_band, bars_band = mm(4), mm(5), mm(8)
             eyes = pygame.Rect(inner.left, inner.top + caption_band, inner.width,
                                inner.height - caption_band - footer_band - bars_band)
             bars = pygame.Rect(0, 0, inner.width * 6 // 10, bars_band - mm(2))
             bars.midtop = (inner.centerx, eyes.bottom + mm(1))
-            self._face_rects = {'area': area, 'stop': stop, 'inner': inner, 'eyes': eyes, 'bars': bars,
+            self._face_rects = {'area': area, 'inner': inner, 'eyes': eyes, 'bars': bars,
                                 'caption': pygame.Rect(inner.left, inner.top, inner.width // 2 + mm(1), caption_band),
                                 'footer': pygame.Rect(inner.left, inner.bottom - footer_band, inner.width,
                                                       footer_band)}
@@ -624,8 +617,7 @@ class PanelApp:
                                  (inner.right, footer_y), 'right').left - mm(3)
         ui.draw_text(surface, self.small_font, footer, ui.FACE_DIM, (inner.left, footer_y),
                      max_width=max(mm(5), right - inner.left))
-        self.buttons = [self.stop_button(rects['stop'])]
-        self.draw_buttons()
+        self.buttons = []
         self.draw_popup(rects['area'].inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
         if previous is None:
             self.present_full()
@@ -661,13 +653,12 @@ class PanelApp:
         only its parts that changed (the radar's sweep, the voice bars, a gauge)."""
         mm = self.geometry.mm
         now = time.monotonic()
-        area, stop_rect = self.face_area()
+        area = self.face_area()
         screen = (HUD, area, self.screen_state())
         self.surface.fill(ui.FACE_BACKGROUND)
         data = self.hud_data()
         parts = self.hud.draw(self.surface, area, data, now)
-        self.buttons = [self.stop_button(stop_rect)]
-        self.draw_buttons()
+        self.buttons = []
         self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
         previous = self.drawn_key if isinstance(self.drawn_key, dict) and self.drawn_key.get('screen') == screen \
             else None
@@ -713,7 +704,7 @@ class PanelApp:
             self.screen.note_activity(now)
         for change in self.screen.update(now):
             self.set_display_power(change == screen_modes.DISPLAY_ON)
-        self.frames.set_wanted(self.screen.mode == HUD, size=self.face_area()[0].size)
+        self.frames.set_wanted(self.screen.mode == HUD, size=self.face_area().size)
 
         battery = self.battery_values()
         if self.app_link.state() == status_link.STATE_DOWN and self.sup_link.state() == status_link.STATE_DOWN:
