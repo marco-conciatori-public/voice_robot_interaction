@@ -7,7 +7,8 @@ it, after the design canvas "Mantis panel: fun ideas" (2 · HUD mode):
 - centre: artificial horizon and reticle (the IMU's roll and pitch), the heading;
 - right: gauges (battery, RDK X3 CPU and temperature, Jetson CPU);
 - left: where the vision mode's target is in the RDK X3 camera's image (that camera is not the one behind, the
-  arm camera is: the boxes would not match it), and the lidar's obstacles around the robot;
+  arm camera is: the boxes would not match it), and the lidar's obstacles around the robot (a radar; with the
+  lidar off, a box that says so: an empty radar would look like a clear way);
 - bottom: the voice, as bars that follow the microphone or the answer being spoken.
 
 Everything is sized in millimetres of the real screen (ui.Geometry), like the rest of the panel.
@@ -401,6 +402,10 @@ class Hud:
 
     def draw_radar(self, surface, rect, robot, now: float):
         mm = self.geometry.mm
+        lidar = get(robot, 'lidar')
+        state = get(robot, 'lidar_listener')
+        if not isinstance(lidar, dict) and state != 'active':
+            return self.draw_lidar_off(surface, rect, robot, state)
         centre = rect.center
         radius = rect.width // 2
         pygame.draw.circle(surface, ui.FACE_BACKGROUND, centre, radius)
@@ -410,11 +415,9 @@ class Hud:
         robot_marker = pygame.Rect(0, 0, mm(1.1), mm(1.5))
         robot_marker.center = centre
         pygame.draw.rect(surface, self.colour, robot_marker, border_radius=mm(0.3))
-        lidar = get(robot, 'lidar')
         if not isinstance(lidar, dict):
-            state = get(robot, 'lidar_listener')
-            text = 'LIDAR off' if state in (None, 'inactive') else 'LIDAR starting' if state == 'processing' \
-                else 'LIDAR no data'
+            # switched on, no scan reported yet
+            text = 'LIDAR no data'
             self.text.draw(surface, self.mono_small, text, ui.FACE_DIM, (rect.left, rect.bottom + mm(2)),
                            max_width=_RADAR_TEXT_WIDTH * mm(1))
             return text
@@ -443,6 +446,18 @@ class Hud:
         self.text.draw(surface, self.mono_small, text, ui.FACE_TEXT, (rect.left, rect.bottom + mm(2)),
                        max_width=_RADAR_TEXT_WIDTH * mm(1))
         return sweep, tuple(lidar.get('distances') or ()), sector_angle, reach, text
+
+    def draw_lidar_off(self, surface, rect, robot, state):
+        """The lidar is off, starting, or its state unknown (main app down): no radar, a box that says it."""
+        mm = self.geometry.mm
+        word = 'UNKNOWN' if robot is None else 'STARTING' if state == 'processing' else 'INACTIVE'
+        pygame.draw.rect(surface, ui.FACE_BACKGROUND, rect, border_radius=mm(1))
+        pygame.draw.rect(surface, _DIM_LINE, rect, max(1, mm(0.2)), border_radius=mm(1))
+        self.text.draw(surface, self.mono_small, 'LIDAR', ui.FACE_DIM, (rect.centerx, rect.centery - mm(2)),
+                       'centre', max_width=rect.width - mm(1))
+        self.text.draw(surface, self.mono_small, word, ui.AMBER if word == 'STARTING' else ui.FACE_TEXT,
+                       (rect.centerx, rect.centery + mm(2)), 'centre', max_width=rect.width - mm(1))
+        return word
 
     def draw_voice(self, surface, rect, data: HudData, now: float):
         mm = self.geometry.mm

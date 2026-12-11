@@ -525,7 +525,8 @@ def test_no_hud_part_is_cut_by_its_rect(monkeypatch):
     data = HudData(robot=robot, system={'cpu_percent': 100.0, 'temperature_c': 88.8}, jetson={'cpu_percent': 100.0},
                    voice=voice('listening', 1.0), mood=mood, look=MOODS['surprised'], battery=(12.6, 100),
                    frame_note='connection refused by the frame server', alert=('RDK X3 unreachable', ui.RED))
-    for rotation in (90, 0):
+    off = replace(data, robot=dict(robot, lidar=None, lidar_listener='inactive'))
+    for rotation, data in ((90, data), (0, data), (90, off)):
         app = make_app(rotation, mode=HUD)
         area = app.face_area()
         clipped, whole = pygame.Surface(app.logical), pygame.Surface(app.logical)
@@ -537,6 +538,35 @@ def test_no_hud_part_is_cut_by_its_rect(monkeypatch):
             horizon=horizon))
         app.hud.draw(whole, area, data, 0.0)
         assert pygame.image.tobytes(clipped, 'RGB') == pygame.image.tobytes(whole, 'RGB'), rotation
+
+
+@pytest.mark.parametrize('state, word', [('inactive', 'INACTIVE'), ('processing', 'STARTING'), (None, 'UNKNOWN')])
+def test_the_hud_shows_no_radar_with_the_lidar_off(state, word):
+    app = make_app(90, mode=HUD)
+    drawn, circles = [], []
+    original = app.hud.text.draw
+
+    def spy(surface, font, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(surface, font, text, *args, **kwargs)
+
+    app.hud.text.draw = spy
+    robot = None if state is None else dict(ROBOT, lidar=None, lidar_listener=state)
+    original_circle = pygame.draw.circle
+    pygame.draw.circle = lambda *args, **kwargs: circles.append(args) or original_circle(*args, **kwargs)
+    try:
+        rect = app.hud.layout(app.face_area())['radar']
+        assert app.hud.draw_radar(pygame.Surface(app.logical), rect, robot, 0.0) == word
+    finally:
+        pygame.draw.circle = original_circle
+    assert drawn == ['LIDAR', word] and circles == []
+
+
+def test_the_hud_radar_waits_for_the_first_scan():
+    app = make_app(90, mode=HUD)
+    rect = app.hud.layout(app.face_area())['radar']
+    robot = dict(ROBOT, lidar=None, lidar_listener='active')
+    assert app.hud.draw_radar(pygame.Surface(app.logical), rect, robot, 0.0) == 'LIDAR no data'
 
 
 def test_the_eyes_and_hud_buttons_choose_the_idle_display():
