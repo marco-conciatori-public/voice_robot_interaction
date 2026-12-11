@@ -574,6 +574,8 @@ def test_the_eyes_and_hud_buttons_choose_the_idle_display():
     app.draw()
     buttons = {button.key: button for button in app.buttons}
     assert 'show_eyes' in buttons and 'show_hud' in buttons
+    # plain buttons: back in the app after the eyes, nothing looks still selected
+    assert buttons['show_eyes'].colour == buttons['show_hud'].colour == ui.PANEL
     buttons['show_hud'].action()
     assert app.screen.mode == HUD and app.screen.idle_display == HUD
     app.screen.open_app(time.monotonic())

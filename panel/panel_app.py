@@ -790,13 +790,13 @@ class PanelApp:
         self.draw_tabs(pygame.Rect(area.left, y, area.width, area.bottom - y), gap, vertical=True)
 
     def add_display_buttons(self, area, gap) -> None:
-        """The Eyes and HUD buttons: the face or the HUD becomes what the screen shows when idle, at once."""
+        """The Eyes and HUD buttons: the face or the HUD becomes what the screen shows when idle, at once. Plain
+        buttons, not toggles: in the app neither is showing, a highlight would look stuck."""
         cells = ui.grid(area, 2, 1, gap)
         for key, display, icon, rect in (('show_eyes', EYES, self.draw_eyes_icon, cells[0]),
                                          ('show_hud', HUD, self.draw_hud_icon, cells[1])):
-            colour = ui.BLUE if self.screen.idle_display == display else ui.PANEL
             self.buttons.append(ui.Button(key, rect, display, action=lambda d=display: self.show_display(d),
-                                          colour=colour, icon=icon))
+                                          icon=icon))
 
     def show_display(self, display: str) -> None:
         self.screen.show(display, time.monotonic())
