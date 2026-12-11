@@ -403,6 +403,23 @@ def test_a_touch_that_wakes_the_screen_does_nothing_else(robot_status, fake_subp
     assert fake_subprocess.ran == ([] if display_on else app.p['display_on_commands'])
 
 
+def test_the_autonomous_mode_keeps_the_screen_awake(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(panel_app.time, 'monotonic', lambda: now[0])
+    app = make_app(90, mode=EYES)
+    app.screen.last_activity = app.screen.last_touch = now[0]
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=dict(ROBOT, mode='autonomous_vision',
+                                                                       seconds_since_command=None)))
+    for _ in range(10):
+        now[0] += app.p['sleep_after']
+        app.update_screen()
+        assert app.screen.mode == EYES and app.mood.name != 'sleepy'
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=dict(ROBOT, seconds_since_command=None)))
+    now[0] += app.p['sleep_after']
+    app.update_screen()
+    assert app.screen.mode == SLEEP
+
+
 def test_falling_asleep_switches_the_display_off(monkeypatch, fake_subprocess):
     now = [1000.0]
     monkeypatch.setattr(panel_app.time, 'monotonic', lambda: now[0])

@@ -9,8 +9,8 @@ RDK X3 (the main app's panel endpoint and the supervisor, see robot_link/status_
 What it shows (panel/screen_modes.py): by default the robot's face, mantis eyes whose mood follows the robot
 (panel/eyes.py, panel/mood.py); or, chosen with the HUD button, the arm camera with the robot's data over it
 (panel/hud.py, frames from the Jetson main program: panel/frames.py). Both take the whole screen, without STOP. A
-touch opens the app's pages; 20 s without a touch bring the face back. With nothing happening for 2 minutes the
-eyes close and the display goes off.
+touch opens the app's pages; 20 s without a touch bring the face back. With nothing happening for 2 minutes (the
+autonomous mode counts as something happening) the eyes close and the display goes off.
 
 Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's; a list
 longer than the page scrolls with a finger), System (log, restart, reboots, shutdown).
@@ -730,6 +730,8 @@ class PanelApp:
             vision = robot.get('vision') or {}
             if robot.get('moving') or (vision.get('num_targets') and (vision.get('age') or 0) <= TRACKING_MAX_AGE):
                 self.screen.note_activity(now)
+            if robot.get('mode') == 'autonomous_vision':
+                self.screen.note_activity(now)  # the screen stays awake for as long as the robot drives itself
         if isinstance(voice, dict) and voice.get('state') not in (None, 'idle'):
             self.screen.note_activity(now)
         if self.mood.name == 'speaking':

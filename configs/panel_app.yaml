@@ -54,7 +54,7 @@ jetson_thermal_zone_type: 'CPU-therm'
 start_screen: 'eyes'   # the idle display at start and after a sleep: eyes or hud (the Eyes and HUD buttons switch it)
 app_timeout: 20.0      # seconds without a touch before the app gives way to the eyes (or the HUD); 0 = never
 # seconds with no touch and no robot activity (a command from any controller, the wheels turning, the voice, a
-# vision target in view) before the eyes close and the display goes off; 0 = never
+# vision target in view; the autonomous mode keeps it awake) before the eyes close and the display goes off; 0 = never
 sleep_after: 120.0
 sleepy_after: 90.0     # seconds of that before the eyes get heavy; 0 = never
 sleep_animation: 3.0   # seconds of the eyes closing before the display goes off

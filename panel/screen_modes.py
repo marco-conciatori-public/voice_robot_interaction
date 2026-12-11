@@ -9,10 +9,10 @@ What the touch panel shows, and when (panel_app.py draws it):
 Eyes and HUD are the "idle displays": the Eyes and HUD buttons choose which one, and it shows whenever the app is
 left alone. A touch on the idle display opens the app; app_timeout seconds without a touch bring the idle display
 back. With no touch and no robot activity (a command from any controller, the wheels turning, the voice, a
-target in view) for sleep_after seconds the screen falls asleep: the eyes close for sleep_animation seconds, then
-the display is switched off. Falling asleep ends the HUD, which costs the most to show: the idle display goes back
-to the one the panel started on (the eyes). A touch or new robot activity wakes the screen up, on that display (a
-touch while it sleeps does nothing else).
+target in view, the autonomous mode) for sleep_after seconds the screen falls asleep: the eyes close for
+sleep_animation seconds, then the display is switched off. Falling asleep ends the HUD, which costs the most to
+show: the idle display goes back to the one the panel started on (the eyes). A touch or new robot activity wakes
+the screen up, on that display (a touch while it sleeps does nothing else).
 
 Times are time.monotonic() values passed in, so the rules are tested without waiting.
 """
