@@ -8,7 +8,8 @@ From the most to the least important:
   listening  push-to-talk held (the microphone's level pulses the pupils and the bars)
   speaking   an answer is playing (its loudness, followed in step with the voice)
   happy      the vision target was just reached
-  surprised  the lidar is holding the robot back from an obstacle
+  surprised  the lidar is holding the robot back from an obstacle, or something just went wrong (a new alert:
+             a program down, a thread in error), for surprised_time
   thinking   a question is waiting for its answer
   tracking   the vision mode sees its target: the pupils follow it
   searching  the vision mode does not see it: the eyes look left and right
@@ -59,10 +60,12 @@ class MoodTracker:
         self._happy_until = 0.0
         self._obstacle = False
         self._surprised_until = 0.0
+        self._surprise_caption = ''
+        self._alerts = None  # the keys of the last call's alerts; None before the first: what is wrong at start
 
     def choose(self, now: float, robot, voice, battery_percent=None, idle_for: float = 0.0,
                sleepy_after: float = None, shutting_down: bool = False, offline_text: str = 'MAIN APP DOWN',
-               wall_time: float = None) -> Mood:
+               wall_time: float = None, alerts: dict = None) -> Mood:
         """
         :param now: time.monotonic().
         :param robot: the 'robot' dict of the RDK X3 status, None while the main app is unreachable.
@@ -71,8 +74,18 @@ class MoodTracker:
         :param idle_for: seconds since anything happened (touch, command, movement, voice).
         :param sleepy_after: idle_for from which the eyes get heavy (before the screen sleeps); None = never.
         :param wall_time: time.time() (the speech clips are timed with it); default now.
+        :param alerts: {key: caption} of what is wrong now (a program down, a thread in error): a key that was not
+            there at the last call surprises the eyes, under its caption (not at the first call: what is wrong when
+            the panel starts is no news). Followed while offline too, so a problem that lasts through it does not
+            surprise them again.
         """
         wall_time = time.time() if wall_time is None else wall_time
+        alerts = alerts or {}
+        new = [key for key in alerts if self._alerts is not None and key not in self._alerts]
+        self._alerts = set(alerts)
+        if new:
+            self._surprised_until = now + self.surprised_time
+            self._surprise_caption = alerts[new[0]]
         if shutting_down:
             return Mood('asleep', 'SHUTTING DOWN')
         if robot is None:
@@ -88,6 +101,7 @@ class MoodTracker:
         obstacle = bool(robot.get('obstacle_stop'))
         if obstacle and not self._obstacle:
             self._surprised_until = now + self.surprised_time
+            self._surprise_caption = 'OBSTACLE'
         self._obstacle = obstacle
 
         voice = voice if isinstance(voice, dict) and voice.get('enabled', True) else None
@@ -99,8 +113,10 @@ class MoodTracker:
             return Mood('speaking', '', level=level, bars='speaking')
         if now < self._happy_until:
             return Mood('happy', 'TARGET REACHED')
-        if obstacle or now < self._surprised_until:
+        if obstacle:
             return Mood('surprised', 'OBSTACLE')
+        if now < self._surprised_until:
+            return Mood('surprised', self._surprise_caption)
         if voice_state == 'thinking':
             return Mood('thinking', 'THINKING')
 

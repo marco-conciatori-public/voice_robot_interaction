@@ -183,6 +183,32 @@ def test_moods_in_order_of_importance():
     assert tracker.choose(10, ROBOT, voice('listening'), shutting_down=True).name == 'asleep'
 
 
+def test_a_new_alert_surprises_the_eyes_for_a_moment():
+    tracker = MoodTracker(surprised_time=1.5)
+    jetson_down = {'jetson_app': 'JETSON MAIN PROGRAM DOWN'}
+    # what is wrong when the panel starts is no news
+    assert tracker.choose(0, ROBOT, voice(), alerts=jetson_down).name == 'idle'
+    thread = {('RDK X3', 'lidar_listener'): 'LIDAR_LISTENER ERROR'}
+    mood = tracker.choose(1, ROBOT, voice(), alerts={**jetson_down, 'x': 'X', **thread})
+    assert mood.name == 'surprised' and mood.caption == 'X'
+    assert tracker.choose(2.6, ROBOT, voice(), alerts={**jetson_down, 'x': 'X', **thread}).name == 'idle'
+    # gone, then back: news again; a lasting alert is not
+    tracker.choose(3, ROBOT, voice(), alerts={})
+    assert tracker.choose(4, ROBOT, voice(), alerts=thread).caption == 'LIDAR_LISTENER ERROR'
+    assert tracker.choose(6, ROBOT, voice(), alerts=thread).name == 'idle'
+    # one that starts while the RDK X3 is unreachable does not surprise when it comes back with it
+    assert tracker.choose(7, None, voice(), alerts=dict(thread, link='RDK X3 UNREACHABLE')).name == 'offline'
+    assert tracker.choose(20, ROBOT, voice(), alerts=thread).name == 'idle'
+
+
+def test_an_obstacle_still_says_obstacle_after_an_alert():
+    tracker = MoodTracker()
+    tracker.choose(0, ROBOT, voice(), alerts={})
+    tracker.choose(1, ROBOT, voice(), alerts={'jetson_app': 'JETSON MAIN PROGRAM DOWN'})
+    assert tracker.choose(1.2, dict(ROBOT, obstacle_stop=True), voice()).caption == 'OBSTACLE'
+    assert tracker.choose(2.0, ROBOT, voice()).caption == 'OBSTACLE'  # its moment after it has gone
+
+
 def test_a_reached_target_makes_the_eyes_happy_for_a_while():
     tracker = MoodTracker(happy_time=3.0)
     robot = dict(ROBOT, target_reached_count=4)
@@ -418,6 +444,18 @@ def test_the_autonomous_mode_keeps_the_screen_awake(monkeypatch):
     now[0] += app.p['sleep_after']
     app.update_screen()
     assert app.screen.mode == SLEEP
+
+
+def test_a_thread_error_surprises_the_eyes(robot_status):
+    app = make_app(90, mode=EYES)
+    app.app_link = FakeLink('main_app', robot_status)
+    app.update_screen()
+    assert app.mood.name != 'surprised'  # the serial error of ROBOT_STATUS was there from the start
+    bad = {'name': 'lidar_listener', 'state': 'error', 'reason': 'thread died', 'seconds_since_beat': 3.0,
+           'last_error': 'boom'}
+    app.app_link = FakeLink('main_app', dict(robot_status, threads=robot_status['threads'] + [bad]))
+    app.update_screen()
+    assert app.mood.name == 'surprised' and app.mood.caption == 'LIDAR_LISTENER ERROR'
 
 
 def test_falling_asleep_switches_the_display_off(monkeypatch, fake_subprocess):

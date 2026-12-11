@@ -590,6 +590,21 @@ class PanelApp:
                 alert = f'{errors} thread error' + ('s' if errors > 1 else ''), ui.RED
         return footer, alert
 
+    def alerts(self) -> dict:
+        """{key: caption} of what is wrong now, for the eyes' surprise (MoodTracker.choose): a link or the Jetson
+        main program down, each thread in error (a new one surprises them again)."""
+        found = {}
+        alert = self.link_alert()
+        if alert is not None:
+            found['link'] = alert[0].upper()
+        if self.jetson_link.state() == status_link.STATE_DOWN:
+            found['jetson_app'] = 'JETSON MAIN PROGRAM DOWN'
+        for board, link in (('RDK X3', self.app_link), ('Jetson', self.jetson_link)):
+            for row in get(link.status(), 'threads') or []:
+                if row.get('state') == 'error':
+                    found[(board, row.get('name'))] = f'{str(row.get("name")).upper()} ERROR'
+        return found
+
     def face_eyes_colour(self):
         return ui.GREY if self.mood.name == 'offline' else self.eyes_colour
 
@@ -747,7 +762,8 @@ class PanelApp:
             offline_text = 'MAIN APP DOWN'
         self.mood = self.moods.choose(now, robot, voice, battery_percent=battery[1] if battery else None,
                                       idle_for=self.screen.idle_for(now), sleepy_after=self.p['sleepy_after'] or None,
-                                      shutting_down=self.shutting_down, offline_text=offline_text)
+                                      shutting_down=self.shutting_down, offline_text=offline_text,
+                                      alerts=self.alerts())
         if self.screen.mode == SLEEP:
             self.mood = Mood('asleep')
         self.eyes.update(now, self.mood.name, self.mood.gaze, self.mood.level)
