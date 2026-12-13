@@ -5,6 +5,7 @@ import subprocess
 import args
 import global_constants as gc
 from robot_link import panel
+from robot_link import drafting
 from robot_link import endpoints
 from robot_link import thread_health
 from robot_link.status_link import Link, StatusServer
@@ -12,6 +13,7 @@ from voice_activity import VoiceActivity
 from sensors.camera.usb_camera import UsbCamera
 from hardware_interaction import HardwareInteraction
 from thread_shared_variables import SharedVariableManager
+from card_drafting.draft_service import DraftService
 from ethernet_connection.ethernet_client import EthernetClient
 from ethernet_connection.frame_streamer import FrameStreamerClient
 from ethernet_connection.panel_frame_server import PanelFrameServer
@@ -44,18 +46,25 @@ def main_thread(**kwargs):
     # what follows fails; the arm camera frames are for its HUD.
     voice_activity = VoiceActivity(enabled=enable_voice_interaction, speaker_sample_rate=endpoints.SPEAKER_SAMPLE_RATE,
                                    shared_variable_manager=shared_variable_manager)
-    start_panel_status_server(voice_activity=voice_activity, verbose=verbose)
+    # The arm camera, built here because the card drafting reserves it (its thread starts further down). The
+    # drafting runs in the RDK X3's drafting sub-mode, told over the command channel; the panel shows it through
+    # the status and the frames below.
+    usb_camera = UsbCamera(shared_variable_manager=shared_variable_manager, verbose=verbose)
+    draft_service = DraftService(usb_camera=usb_camera)
+    draft_service.start()
+    start_panel_status_server(voice_activity=voice_activity, draft_service=draft_service, verbose=verbose)
     PanelFrameServer(shared_variable_manager=shared_variable_manager, host=endpoints.JETSON_FRAME_HOST,
-                     port=endpoints.JETSON_FRAME_PORT, verbose=min(verbose, 1)).start()
+                     port=endpoints.JETSON_FRAME_PORT, draft_frames=draft_service, verbose=min(verbose, 1)).start()
 
     # Initialize the hardware interaction interface
     hardware_interaction = HardwareInteraction(shared_variable_manager=shared_variable_manager, verbose=verbose)
 
     # Handlers for commands the RDK X3 can invoke on the Jetson over the bidirectional channel
-    # (name -> callable). Empty for now: the camera headlight moved back to the RDK X3 (driven there from a
-    # Hobot.GPIO pin), so the RDK no longer sends headlight commands here. Add entries if the RDK ever needs
-    # to actuate something Jetson-side again.
-    command_handlers = {}
+    # (name -> callable, robot_link/drafting.py). They run on the channel's receiver thread, so they only queue.
+    command_handlers = {
+        drafting.CMD_SET_DRAFT_MODE: draft_service.set_draft_mode,
+        drafting.CMD_DRAFT_LOOK: draft_service.draft_look,
+    }
 
     # The Google voice interaction (microphone -> Google AI reasoning -> TTS -> speaker playback) is gated behind
     # a single switch. The microphone and speakers now live on the RDK X3 main board, reached over the wired
@@ -111,7 +120,6 @@ def main_thread(**kwargs):
     )
     ethernet_client_thread.start()
 
-    usb_camera = UsbCamera(shared_variable_manager=shared_variable_manager, verbose=verbose)
     usb_camera_thread = threading.Thread(
         target=usb_camera.ready_latest_image,
         name='usb_camera',
@@ -199,11 +207,12 @@ def start_power_off_listener(command: list, verbose: int = 0) -> Link:
     return link
 
 
-def start_panel_status_server(voice_activity: VoiceActivity, verbose: int = 0) -> StatusServer:
+def start_panel_status_server(voice_activity: VoiceActivity, draft_service: DraftService = None,
+                              verbose: int = 0) -> StatusServer:
     """
     The thread health of this program, for the touch panel's Threads page (robot_link.panel.MSG_JETSON_APP_STATUS),
-    and the voice state, for its face, on the Jetson itself: the panel runs here too. Its heartbeat also tells the
-    panel that this program is running.
+    the voice state, for its face, and the card drafting, for its drafting screen, on the Jetson itself: the panel
+    runs here too. Its heartbeat also tells the panel that this program is running.
     """
     start_time = time.time()
 
@@ -213,7 +222,8 @@ def start_panel_status_server(voice_activity: VoiceActivity, verbose: int = 0) -
         for row in threads:
             summary[row['state']] = summary.get(row['state'], 0) + 1
         return {'seq': seq, 'time': time.time(), 'uptime': round(time.time() - start_time, 1),
-                'threads': threads, 'threads_summary': summary, 'voice': voice_activity.snapshot()}
+                'threads': threads, 'threads_summary': summary, 'voice': voice_activity.snapshot(),
+                'draft': draft_service.snapshot() if draft_service is not None else None}
 
     server = StatusServer('panel_status_server', endpoints.JETSON_APP_HOST, endpoints.JETSON_APP_PORT,
                           panel.MSG_JETSON_APP_STATUS, build_status, panel.JETSON_APP_STATUS_INTERVAL,

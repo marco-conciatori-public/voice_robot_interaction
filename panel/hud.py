@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 import pygame
 
+from robot_link import panel
 from panel import ui
 from panel.eyes import draw_eyes, EyeSprites, Look
 from panel.mood import Mood
@@ -268,7 +269,7 @@ class Hud:
             words = [str(robot.get('mode') or '').replace('_', ' ')]
             if robot.get('sub_mode'):
                 words.append(str(robot['sub_mode']).replace('_', ' '))
-            if robot.get('mode') == 'autonomous_vision':
+            if robot.get('sub_mode') == panel.SUB_MODE_VISION:
                 words.append(f'target {robot.get("target")}')
             line = ' · '.join(word.upper() for word in words if word)
         self.text.draw(surface, self.mono, line, ui.FACE_TEXT, (rect.left, rect.top + mm(6.6)), max_width=rect.width)

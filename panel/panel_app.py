@@ -10,7 +10,9 @@ What it shows (panel/screen_modes.py): by default the robot's face, mantis eyes 
 (panel/eyes.py, panel/mood.py); or, chosen with the HUD button, the arm camera with the robot's data over it
 (panel/hud.py, frames from the Jetson main program: panel/frames.py). Both take the whole screen, without STOP. A
 touch opens the app's pages; 20 s without a touch bring the face back. With nothing happening for 2 minutes (the
-autonomous mode counts as something happening) the eyes close and the display goes off.
+autonomous mode counts as something happening) the eyes close and the display goes off. While the robot drafts
+cards (the autonomous mode's drafting sub-mode) the drafting screen takes the place of both, with its Look button
+(panel/draft_screen.py).
 
 Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's; a list
 longer than the page scrolls with a finger), System (log, restart, reboots, shutdown).
@@ -39,6 +41,7 @@ from robot_link import config  # noqa: E402
 from robot_link.common import print_exception, root_disk_errors  # noqa: E402
 from panel import ui  # noqa: E402
 from panel import screen_modes  # noqa: E402
+from panel import draft_screen  # noqa: E402
 from panel.eyes import EyesAnimator, EyeSprites, draw_eyes, eyes_dirty  # noqa: E402
 from panel.frames import FrameClient  # noqa: E402
 from panel.hud import Hud, HudData, voice_bar_heights, draw_voice_bars  # noqa: E402
@@ -78,6 +81,7 @@ COMMAND_LABELS = {
     panel.CMD_TOGGLE_LIDAR: 'Lidar',
     panel.CMD_TOGGLE_HOTSPOT: 'Hotspot',
     panel.CMD_TOGGLE_ROS2: 'ROS2',
+    panel.CMD_DRAFT_LOOK: 'Look',
     panel.SUP_CMD_RESTART_MAIN_APP: 'Restart RDK X3 app',
     panel.SUP_CMD_GET_LOG: 'Log',
     panel.SUP_CMD_REBOOT: 'Reboot RDK X3',
@@ -261,6 +265,14 @@ class PanelApp:
                                   connect_timeout=parameters['connect_timeout'],
                                   darken=parameters['hud_camera_darken'], verbose=self.verbose)
         self.frames.start()
+        # the drafting's frames (the mat with the cards outlined), whole and undarkened: the cards are the point
+        self.draft_frames = FrameClient(parameters['jetson_frame_host'], parameters['jetson_frame_port'],
+                                        retry_interval=parameters['retry_interval'],
+                                        connect_timeout=parameters['connect_timeout'], darken=1.0, fit='contain',
+                                        verbose=self.verbose)
+        self.draft_frames.start()
+        self.draft_surface = None
+        self.draft_frame_time = None
         self.frame_surface = None  # the last arm camera frame, converted for fast blits
         self.frame_time = None
         self.drawn_key = None  # what the last frame showed: a frame equal to it is not drawn again
@@ -501,6 +513,8 @@ class PanelApp:
         mode = self.screen.mode
         if mode == APP:
             self.draw_app()
+        elif mode in screen_modes.IDLE_DISPLAYS and self.drafting():
+            self.draw_draft_screen()
         elif mode == HUD:
             self.draw_hud_screen()
         elif mode == EYES or self.screen.display_on:  # asleep, the display still on: the eyes are closing
@@ -722,6 +736,75 @@ class PanelApp:
             self.face_moving = bool(dirty)
         self.drawn_key = {'screen': screen, 'frame': self.frame_time, 'parts': parts}
 
+    # ------------------------------------------------------------------ drafting
+
+    def drafting(self) -> bool:
+        """The robot is in the autonomous mode's drafting sub-mode: the drafting screen replaces the eyes and HUD."""
+        robot = get(self.app_link.status(), 'robot')
+        return (isinstance(robot, dict) and robot.get('mode') == panel.MODE_AUTONOMOUS
+                and robot.get('sub_mode') == panel.SUB_MODE_DRAFTING)
+
+    def draw_draft_screen(self) -> None:
+        """The mat as the drafting last saw it, and the strip: state, Look, the last look. Drawn again only when
+        something in it changed."""
+        mm = self.geometry.mm
+        area = self.face_area()
+        rects = draft_screen.layout(area, mm)
+        draft = get(self.jetson_link.status(), 'draft')
+        robot = get(self.app_link.status(), 'robot') or {}
+        state_text, state_colour, can_look = draft_screen.describe(
+            draft, jetson_up=self.jetson_link.state() != status_link.STATE_DOWN,
+            command_link=robot.get('jetson_command_link'))
+        line, names = draft_screen.summary(draft)
+        frame = self.draft_frames.latest()
+        if frame is None:
+            self.draft_surface, self.draft_frame_time = None, None
+        elif frame[1] != self.draft_frame_time:
+            self.draft_surface, self.draft_frame_time = frame[0].convert(), frame[1]
+        now = time.monotonic()
+        self.flash = {key: until for key, until in self.flash.items() if until > now}
+        if self.popup is not None and now > self.popup[2]:
+            self.popup = None
+        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), self.pressed_key,
+               tuple(sorted(self.flash)), self.popup, self.screen_state())
+        if key == self.drawn_key:
+            return
+
+        surface = self.surface
+        surface.fill(ui.FACE_BACKGROUND)
+        mat = rects['mat']
+        if self.draft_surface is not None:
+            surface.blit(self.draft_surface, self.draft_surface.get_rect(center=mat.center))
+        else:
+            ui.draw_text(surface, self.font, 'the mat shows here once the focus is set', ui.FACE_DIM, mat.center,
+                         'centre', mat.width - 2 * mm(3))
+        strip = rects['strip'].inflate(-2 * mm(1.5), -2 * mm(2))
+        y = strip.top + mm(3)
+        ui.draw_text(surface, self.big_font, 'DRAFTING', ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
+        y += mm(6)
+        for text in ui.wrap_text(self.font, state_text, strip.width, max_lines=3):
+            ui.draw_text(surface, self.font, text, state_colour, (strip.left, y), max_width=strip.width)
+            y += self.font.get_linesize()
+        look = pygame.Rect(strip.left, y + mm(2), strip.width, mm(16))
+        self.buttons = [ui.Button(draft_screen.LOOK_KEY, look, 'LOOK', colour=ui.BLUE, enabled=can_look,
+                                  action=lambda: self.send(self.app_link, panel.CMD_DRAFT_LOOK))]
+        self.draw_buttons()
+        y = look.bottom + mm(4)
+        if line:
+            ui.draw_text(surface, self.small_font, line, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
+            y += self.small_font.get_linesize() + mm(1)
+        line_height = self.small_font.get_linesize()
+        for index, name in enumerate(names):
+            if y + 2 * line_height > strip.bottom and index < len(names) - 1:
+                ui.draw_text(surface, self.small_font, f'+ {len(names) - index} more', ui.FACE_DIM,
+                             (strip.left, y), max_width=strip.width)
+                break
+            ui.draw_text(surface, self.small_font, name, ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
+            y += line_height
+        self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
+        self.present_full()
+        self.drawn_key = key
+
     def draw_dark(self) -> None:
         """Asleep with the display off: one black frame, then nothing until it wakes up."""
         self.buttons = []
@@ -745,15 +828,17 @@ class PanelApp:
             vision = robot.get('vision') or {}
             if robot.get('moving') or (vision.get('num_targets') and (vision.get('age') or 0) <= TRACKING_MAX_AGE):
                 self.screen.note_activity(now)
-            if robot.get('mode') == 'autonomous_vision':
-                self.screen.note_activity(now)  # the screen stays awake for as long as the robot drives itself
+            if robot.get('mode') == panel.MODE_AUTONOMOUS:
+                self.screen.note_activity(now)  # awake for as long as the robot drives itself, or drafts
         if isinstance(voice, dict) and voice.get('state') not in (None, 'idle'):
             self.screen.note_activity(now)
         if self.mood.name == 'speaking':
             self.screen.note_activity(now)
         for change in self.screen.update(now):
             self.set_display_power(change == screen_modes.DISPLAY_ON)
-        self.frames.set_wanted(self.screen.mode == HUD, size=self.face_area().size)
+        drafting = self.screen.mode in screen_modes.IDLE_DISPLAYS and self.drafting()
+        self.frames.set_wanted(self.screen.mode == HUD and not drafting, size=self.face_area().size)
+        self.draft_frames.set_wanted(drafting, size=draft_screen.layout(self.face_area(), self.geometry.mm)['mat'].size)
 
         battery = self.battery_values()
         if self.app_link.state() == status_link.STATE_DOWN and self.sup_link.state() == status_link.STATE_DOWN:
@@ -1365,6 +1450,8 @@ class PanelApp:
         mode = self.screen.mode
         if mode == APP:
             return self.p['scroll_fps'] if self.drag is not None else self.p['fps']
+        if mode in screen_modes.IDLE_DISPLAYS and self.drafting():
+            return self.p['fps']  # drawn only when something changed
         if mode == HUD:
             # with no camera and no lidar, the HUD can be still for a long time
             return self.p['hud_fps'] if self.face_moving else self.p['face_idle_fps']

@@ -23,6 +23,9 @@ threads:
   main_loop:  # 0.25 s loop; sending a long answer to the speakers can take a while
     warn_after: 60
     error_after: 180
+  draft_service:  # 1 s poll; beats at each frame of the focus sweep, not during a look (34 s at worst, 1.1)
+    warn_after: 60
+    error_after: 180
   usb_camera:  # 0.1 s poll while closed, one frame per loop while open; opening takes ~2 s
     warn_after: 10
     error_after: 30

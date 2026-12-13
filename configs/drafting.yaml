@@ -1,0 +1,30 @@
+verbose: 1
+# The card drafting (card_drafting/draft_service.py): mtg_cube_draft's recognition, in the RDK X3's drafting
+# sub-mode of the autonomous mode. The recognition and focus sweep settings are mtg_cube_draft's own (its configs/),
+# shared with the PC that scores them.
+
+# The arm camera at full resolution, opened by the drafting itself (card_drafting/draft_camera.py), the way the 0.7
+# capture session opened it (capture_mat_photos.yaml): the photographs every recognition threshold was tuned on.
+camera:
+  video_id: 0
+  width: 2592
+  height: 1944
+  fourcc: MJPG
+  frame_rate: 30
+  # frames thrown away before a look: the driver keeps a few queued, older than the moment the look was asked
+  flush_frames: 5
+  # seconds of reading after opening: auto exposure and white balance need it
+  settle_seconds: 2.0
+  # null lets OpenCV choose; CAP_V4L2 if the camera ignores the settings (see capture_mat_photos.yaml)
+  capture_backend: null
+
+# Seconds to wait for the app's own camera (usb_camera.py) to let the device go.
+reserve_timeout: 5.0
+
+# The hash database inside the mtg_cube_draft submodule, relative to it. Gitignored there: copied from the PC after
+# every rebuild (docs/jetson_setup.md).
+database: data/cube/hash_database.npz
+
+# The frames shown on the touch panel: the capture shrunk to this width, as JPEG of this quality.
+frame_width: 1024
+frame_quality: 80

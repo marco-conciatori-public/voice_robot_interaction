@@ -21,8 +21,12 @@ from robot_link import protocol
 
 class FrameClient:
     def __init__(self, host: str, port: int, retry_interval: float = 2.0, connect_timeout: float = 2.0,
-                 darken: float = 0.6, verbose: int = 0):
-        """darken: the frames are multiplied by it, so the HUD drawn over them stays readable."""
+                 darken: float = 0.6, fit: str = 'cover', verbose: int = 0):
+        """darken: the frames are multiplied by it, so the HUD drawn over them stays readable. fit: 'cover' crops
+        a frame to fill the size (the HUD), 'contain' shrinks it whole into it (the drafting screen's mat)."""
+        if fit not in ('cover', 'contain'):
+            raise ValueError(f'fit must be cover or contain, got {fit!r}')
+        self.fit = fit
         self.host = host
         self.port = port
         self.retry_interval = retry_interval
@@ -45,7 +49,7 @@ class FrameClient:
         self._thread.start()
 
     def set_wanted(self, wanted: bool, size=None) -> None:
-        """Connect (and keep the camera open) while wanted. size: (width, height) the frames are scaled to cover."""
+        """Connect (and keep the camera open) while wanted. size: (width, height) the frames are scaled to (fit)."""
         if size is not None:
             with self._lock:
                 self._size = tuple(size)
@@ -113,7 +117,7 @@ class FrameClient:
             with self._lock:
                 size = self._size
             if size:
-                image = self._cover(image, size)
+                image = self._cover(image, size) if self.fit == 'cover' else self._contain(image, size)
             with self._lock:
                 self._frame = (image, time.monotonic())
                 self._count += 1
@@ -131,6 +135,13 @@ class FrameClient:
             self._shade.set_alpha(round(255 * (1 - self.darken)))
             image.blit(self._shade, (0, 0))
         return image
+
+    @staticmethod
+    def _contain(image, size):
+        """image scaled to fit inside size whole (not stretched): what is outside it would be cards."""
+        width, height = image.get_size()
+        scale = min(size[0] / width, size[1] / height)
+        return pygame.transform.smoothscale(image, (max(1, round(width * scale)), max(1, round(height * scale))))
 
     @staticmethod
     def _cover(image, size):

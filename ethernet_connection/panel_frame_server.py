@@ -6,6 +6,9 @@ The panel cannot open the camera itself: this program owns it (UsbCamera). So a 
 every new frame as a JPEG (robot_link.protocol.send_message framing, no JSON), for as long as it stays connected,
 and the camera is kept open meanwhile (camera_demand.request_frames). After the client leaves, the camera closes
 again after its idle time (usb_camera.yaml), as for the other users of the camera.
+
+While the robot is drafting cards the camera is the drafting's, and the frames are its instead
+(card_drafting/draft_service.py): a still after the focus is set and after every look, not a live view.
 """
 
 import time
@@ -24,8 +27,11 @@ REQUEST_INTERVAL = 1.0
 
 
 class PanelFrameServer:
-    def __init__(self, shared_variable_manager, host: str, port: int, retry_interval: float = 5.0, verbose: int = 0):
+    def __init__(self, shared_variable_manager, host: str, port: int, retry_interval: float = 5.0,
+                 draft_frames=None, verbose: int = 0):
+        """draft_frames: the card drafting (DraftService: active, frame()), whose frames replace the camera's."""
         self.shared_variable_manager = shared_variable_manager
+        self.draft_frames = draft_frames
         self.host = host
         self.port = port
         self.retry_interval = retry_interval
@@ -77,10 +83,14 @@ class PanelFrameServer:
         try:
             while True:
                 now = time.monotonic()
-                if now - last_request >= REQUEST_INTERVAL:
-                    camera_demand.request_frames(self.shared_variable_manager)
-                    last_request = now
-                frame = camera_demand.get_fresh_frame(self.shared_variable_manager, max_age=MAX_FRAME_AGE)
+                if self.draft_frames is not None and self.draft_frames.active:
+                    # stills, however old: no camera to ask for
+                    frame = self.draft_frames.frame()
+                else:
+                    if now - last_request >= REQUEST_INTERVAL:
+                        camera_demand.request_frames(self.shared_variable_manager)
+                        last_request = now
+                    frame = camera_demand.get_fresh_frame(self.shared_variable_manager, max_age=MAX_FRAME_AGE)
                 if frame is not None and frame['timestamp'] != last_sent:
                     if frame.get('format') == '.jpg':
                         protocol.send_message(connection, frame['image'])

@@ -1,5 +1,6 @@
 import cv2
 import time
+import threading
 
 import args
 import utils
@@ -29,6 +30,10 @@ class UsbCamera:
         self.image_format = parameters['image_format']
         self.idle_close_time = parameters['idle_close_time']
         self.shared_variable_manager = shared_variable_manager
+        # The drafting (card_drafting/draft_service.py) takes the device for itself at full resolution. While it is
+        # reserved, this thread keeps the camera closed and opens it for nobody; _released says it has let go.
+        self._reserved = threading.Event()
+        self._released = threading.Event()
 
         # this should be "1 / self.frame_rate", but it is better if the sampling frequency is higher than the signal
         self.sleep_time = 0.5 / self.frame_rate
@@ -98,6 +103,21 @@ class UsbCamera:
         self._mark_running(False)
         return False
 
+    def reserve(self, timeout: float) -> bool:
+        """
+        Close the camera and keep it closed for someone who opens the device itself (the drafting), until
+        release(). Waits for this thread to let go: False if it did not within timeout seconds (the thread is not
+        running, or stuck in a read).
+        """
+        self._released.clear()
+        self._reserved.set()
+        return self._released.wait(timeout)
+
+    def release(self) -> None:
+        """The device is free again: frames are opened on demand as before."""
+        self._reserved.clear()
+        self._released.clear()
+
     def _store_frame(self, image) -> None:
         if self.image_format is not None:
             ret, image = cv2.imencode(self.image_format, image)
@@ -129,6 +149,14 @@ class UsbCamera:
         streak_error_count = 0
         while True:
             thread_health.beat()
+            if self._reserved.is_set():
+                if self.video is not None:
+                    self.close_camera()
+                    if self.verbose >= 1:
+                        print('Arm camera closed: reserved for the drafting.')
+                self._released.set()
+                time.sleep(self.DEMAND_POLL_INTERVAL)
+                continue
             try:
                 if self.video is None:
                     if not camera_demand.camera_wanted(self.shared_variable_manager, self.idle_close_time):

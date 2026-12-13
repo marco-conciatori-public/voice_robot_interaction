@@ -164,8 +164,9 @@ def voice(state='idle', mic_level=0.0, speech=()):
 
 def test_moods_in_order_of_importance():
     tracker = MoodTracker()
-    tracking = dict(ROBOT, mode='autonomous_vision', vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.8,
-                                                             'target_x': 0.5, 'target_y': 0.0, 'age': 0.2})
+    tracking = dict(ROBOT, mode='autonomous', sub_mode='vision',
+                    vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.8, 'target_x': 0.5, 'target_y': 0.0,
+                            'age': 0.2})
     clip = {'start': 1000.0, 'interval': 0.05, 'levels': [60] * 40}
     assert tracker.choose(0, tracking, voice('listening', 0.5), wall_time=1001.0).name == 'listening'
     assert tracker.choose(0, tracking, voice('thinking', speech=[clip]), wall_time=1001.0).name == 'speaking'
@@ -223,8 +224,9 @@ def test_a_reached_target_makes_the_eyes_happy_for_a_while():
 def test_the_pupils_look_where_the_target_is_for_someone_in_front(mirror):
     # target_x > 0: left in the robot's camera image, so on the right of someone facing the robot (and its screen)
     tracker = MoodTracker(mirror_target=mirror)
-    robot = dict(ROBOT, mode='autonomous_vision', vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.9,
-                                                          'target_x': 0.5, 'target_y': 0.25, 'age': 0.1})
+    robot = dict(ROBOT, mode='autonomous', sub_mode='vision',
+                 vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.9, 'target_x': 0.5, 'target_y': 0.25,
+                         'age': 0.1})
     mood = tracker.choose(0, robot, voice())
     assert mood.gaze == ((-0.5, 0.25) if mirror else (0.5, 0.25))
     assert 'person' in mood.caption
@@ -232,8 +234,9 @@ def test_the_pupils_look_where_the_target_is_for_someone_in_front(mirror):
 
 def test_an_old_detection_is_not_tracking():
     tracker = MoodTracker()
-    robot = dict(ROBOT, mode='autonomous_vision', vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.9,
-                                                          'target_x': 0.5, 'target_y': 0.0, 'age': 5.0})
+    robot = dict(ROBOT, mode='autonomous', sub_mode='vision',
+                 vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.9, 'target_x': 0.5, 'target_y': 0.0,
+                         'age': 5.0})
     assert tracker.choose(0, robot, voice()).name == 'searching'
 
 
@@ -434,7 +437,7 @@ def test_the_autonomous_mode_keeps_the_screen_awake(monkeypatch):
     monkeypatch.setattr(panel_app.time, 'monotonic', lambda: now[0])
     app = make_app(90, mode=EYES)
     app.screen.last_activity = app.screen.last_touch = now[0]
-    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=dict(ROBOT, mode='autonomous_vision',
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=dict(ROBOT, mode='autonomous', sub_mode='vision',
                                                                        seconds_since_command=None)))
     for _ in range(10):
         now[0] += app.p['sleep_after']
@@ -517,7 +520,7 @@ def test_the_face_and_the_hud_draw(rotation, connected, mode, robot_status):
 
 def test_the_hud_draws_every_widget(robot_status):
     app = make_app(90, mode=HUD)
-    robot = dict(ROBOT, mode='autonomous_vision',
+    robot = dict(ROBOT, mode='autonomous', sub_mode='vision',
                  vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.8, 'target_x': 0.2, 'target_y': 0.1,
                          'age': 0.1},
                  lidar={'sector_angle': 20, 'range': 2.0, 'distances': [None, 0.4] + [None] * 16})
@@ -592,7 +595,7 @@ def test_no_hud_part_is_cut_by_its_rect(monkeypatch):
     """Each part is clipped to its rect, so that only the changed ones need presenting: with realistic data,
     the clipping must cut nothing (a text wider than its part, a line out of its box)."""
     app = make_app(90, mode=HUD)
-    robot = dict(ROBOT, mode='autonomous_vision', target='a rather long target name',
+    robot = dict(ROBOT, mode='autonomous', sub_mode='vision', target='a rather long target name',
                  vision={'state': 'tracking', 'num_targets': 1, 'confidence': 0.8, 'target_x': -0.9,
                          'target_y': 0.9, 'age': 0.1},
                  lidar={'sector_angle': 20, 'range': 2.0, 'distances': [0.25] * 18},

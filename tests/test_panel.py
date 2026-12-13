@@ -607,7 +607,7 @@ def test_landscape_cuts_no_text(monkeypatch, shutdown_jetson_too):
         return result
 
     monkeypatch.setattr(ui, 'fit_text', spy)
-    for robot in (ROBOT_STATUS['robot'], dict(ROBOT_STATUS['robot'], mode='autonomous_vision', sub_mode='arm_ik')):
+    for robot in (ROBOT_STATUS['robot'], dict(ROBOT_STATUS['robot'], mode='autonomous', sub_mode='drafting')):
         app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=robot))
         for tab in panel_app.TABS:
             app.tab = tab
