@@ -17,8 +17,17 @@ since they have no ability to do so.
         - the battery feeds only the expansion kit, which powers the Jetson, the arm camera and the touch screen:
         worst case ~16 W, so ~1.3 A at 12.6 V and ~1.8 A at 9 V, within 3.2 A. So wire it in series (voltage +
         current): battery + -> Vin+, Vin- -> expansion kit +; battery - unchanged.
-        - logic side: Vcc -> Jetson pin 1 (3.3 V, so the pull-ups match the 3.3 V I2C), Gnd -> pin 6,
-        Sda -> pin 3, Scl -> pin 5.
+        - power side: the battery's T-plug goes straight into the arm board's 12 V socket, so make a short T-plug
+        adapter with the INA219 in its red wire (battery + -> Vin+, Vin- -> board +) and the black wire straight
+        through; 18-20 AWG, heat-shrink. Leave the header's Vin+/Vin- pins unused (same nets as the terminal).
+        - logic side: the Jetson's 40-pin header is covered by the arm board's ribbon, so take I2C bus 1 from the
+        arm board's 4-pin header at its top left (SDA, SCL, +5V, GND), female-female jumpers: Sda -> SDA,
+        Scl -> SCL, Gnd -> GND (also the reference of the voltage reading), Vcc -> +5V only after a check: with the
+        Jetson on and nothing plugged in, measure SDA to GND there. ~5 V: the board already pulls the port up to
+        5 V, use +5V. ~3.3 V: the module's two 10k pull-ups to Vcc would lift the Jetson's 3.3 V lines, so power
+        Vcc from 3.3 V or remove the pull-ups (should be the two 103 resistors next to the brown capacitor).
+        - check: a scan of the Jetson's bus 1 should show 0x40 next to 0x15. Battery voltage = bus voltage
+        (measured on Vin-) + shunt voltage.
         - percentage from voltage: 3S empty ~9.0 V, full 12.6 V.
         - the current reading allows a more accurate charge estimate later.
         - show it on the panel next to the RDK X3 battery.
