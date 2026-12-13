@@ -28,6 +28,7 @@ import queue
 import threading
 
 import cv2
+import numpy
 
 import args
 import global_constants as gc
@@ -44,6 +45,31 @@ _LOOK = 'look'
 
 _READ_COLOUR = (60, 200, 60)  # BGR
 _UNREAD_COLOUR = (40, 40, 230)
+
+
+def reading_order(recognition) -> list:
+    """
+    The cards read, as the panel's picture shows them: rows from the top, each from the left. A list in that order can
+    be matched to the picture at a glance, which an alphabetical one could not (Marco, at the robot). Rows are told
+    apart in the picture, cards less than half a card's height apart in it sharing one, so a mat seen a little askew
+    still gives clean rows.
+    """
+    placed = []
+    for card in recognition.cards:
+        corners = numpy.asarray(recognition.location.mat_to_image(card.corners_mm()), dtype=numpy.float64)
+        centre = corners.mean(axis=0)
+        placed.append((float(centre[1]), float(centre[0]), float(numpy.ptp(corners[:, 1])), card))
+    if not placed:
+        return []
+    tolerance = float(numpy.median([height for _, _, height, _ in placed])) / 2
+    placed.sort(key=lambda item: item[0])
+    rows = []
+    for item in placed:
+        if rows and item[0] - rows[-1][0][0] <= tolerance:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+    return [card for row in rows for _, _, _, card in sorted(row, key=lambda item: item[1])]
 
 
 class BeatingCamera:
@@ -243,7 +269,7 @@ class DraftService:
                 recognition = self.recogniser.recognise(image)
         look = {
             'mat_found': bool(recognition.location.found),
-            'cards': sorted(recognition.names),
+            'cards': [card.name for card in reading_order(recognition)],
             'unreadable': len(recognition.unread),
             'seconds': round(time.monotonic() - started, 1),
         }

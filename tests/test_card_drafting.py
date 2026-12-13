@@ -63,13 +63,14 @@ class FakeLocation:
 
 
 class FakeCard:
-    def __init__(self, name, x_mm):
+    def __init__(self, name, x_mm, y_mm=20.0):
         self.name = name
         self.x_mm = x_mm
+        self.y_mm = y_mm
 
     def corners_mm(self):
-        x = self.x_mm
-        return numpy.array([[x, 20.0], [x + 63.0, 20.0], [x + 63.0, 108.0], [x, 108.0]])
+        x, y = self.x_mm, self.y_mm
+        return numpy.array([[x, y], [x + 63.0, y], [x + 63.0, y + 88.0], [x, y + 88.0]])
 
 
 class FakeRecogniser:
@@ -221,8 +222,18 @@ def test_a_look_reports_the_cards_read_and_those_that_were_not():
     assert draft['state'] == panel.DRAFT_READY
     assert draft['look_count'] == 1
     look = draft['last_look']
-    assert look['mat_found'] and look['cards'] == ['Black Lotus', 'Sol Ring'] and look['unreadable'] == 1
+    assert look['mat_found'] and look['cards'] == ['Sol Ring', 'Black Lotus'] and look['unreadable'] == 1
     assert isinstance(look['seconds'], float)
+
+
+def test_the_cards_are_listed_as_the_picture_shows_them_rows_from_the_top_each_from_the_left():
+    # a mat a little askew: the second row starts lower on the right, by less than half a card
+    cards = [FakeCard('row 2, right', 90.0, 140.0), FakeCard('row 1, right', 90.0, 30.0),
+             FakeCard('row 2, left', 10.0, 120.0), FakeCard('row 1, left', 10.0, 10.0)]
+    recognition = types.SimpleNamespace(location=FakeLocation(), cards=cards)
+    assert [card.name for card in draft_service.reading_order(recognition)] == [
+        'row 1, left', 'row 1, right', 'row 2, left', 'row 2, right']
+    assert draft_service.reading_order(types.SimpleNamespace(location=FakeLocation(), cards=[])) == []
 
 
 def test_the_look_frame_outlines_read_cards_in_green_and_unread_ones_in_red():
