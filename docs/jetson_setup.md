@@ -126,12 +126,20 @@ git clone --recursive -b claude https://github.com/marco-conciatori-public/voice
 cd voice_robot_interaction
 chmod +x scripts/*.sh
 ```
-`--recursive` also fetches the `robot_link` submodule, without it nothing runs. `-b claude` is the branch in
+`--recursive` also fetches the two submodules: `robot_link`, without which nothing runs, and `mtg_cube_draft`,
+the card drafting library. `-b claude` is the branch in
 use; without it git takes the default branch (`master`), which is behind.
 
 The Gemini API key is not in git. Copy it from the PC (PowerShell, in the repo folder):
 ```powershell
 scp google_ai_studio/gemini_api_key.txt jetson@<jetson address>:GIT/voice_robot_interaction/google_ai_studio/
+```
+
+Neither is the card drafting's hash database, which is built on the PC. Copy it from the `mtg_cube_draft` repo
+folder there (PowerShell), and again whenever it is rebuilt:
+```powershell
+ssh jetson@<jetson address> mkdir -p GIT/voice_robot_interaction/mtg_cube_draft/data/cube
+scp data/cube/hash_database.npz jetson@<jetson address>:GIT/voice_robot_interaction/mtg_cube_draft/data/cube/
 ```
 
 ## 5. Python with uv
@@ -159,7 +167,9 @@ If a package has no usable build for 3.12, try an older Python: delete `.venv` a
 Tried on 2026-12-05 (Jetson on the 9 June 2025 image): all ready-made, no fallback needed. uv 0.13.13,
 CPython 3.12.16, numpy 2.5.5, opencv-python 5.1.0.95, google-genai 3.7.0, pygame 2.6.1, psutil 7.2.2,
 smbus 1.1.post2 (compiled in about 20 s). The repo tests pass on the Jetson with these
-(`uv pip install pytest`, then `SDL_VIDEODRIVER=dummy python -m pytest -q tests`).
+(`uv pip install pytest`, then `SDL_VIDEODRIVER=dummy python -m pytest -q tests`), and so do the card drafting
+library's, from inside its folder (`cd mtg_cube_draft && python -m pytest -q`; the one test that needs `pypdf`
+skips itself).
 
 ## 6. Check that it works
 

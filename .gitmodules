@@ -1,3 +1,6 @@
 [submodule "robot_link"]
 	path = robot_link
 	url = https://github.com/marco-conciatori-public/robot_link.git
+[submodule "mtg_cube_draft"]
+	path = mtg_cube_draft
+	url = https://github.com/marco-conciatori-public/mtg_cube_draft.git
