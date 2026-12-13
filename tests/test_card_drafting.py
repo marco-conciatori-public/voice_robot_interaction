@@ -74,19 +74,24 @@ class FakeCard:
 
 class FakeRecogniser:
     def __init__(self, found=True):
-        self.found = found
+        """found: whether the mat is in sight, or a list of it, one per locate or recognise (the last one stays)."""
+        self.found = list(found) if isinstance(found, (list, tuple)) else [found]
         self.located = 0
         self.recognised = 0
 
+    def _found(self):
+        return self.found.pop(0) if len(self.found) > 1 else self.found[0]
+
     def locate(self, image):
         self.located += 1
-        return FakeLocation(self.found)
+        return FakeLocation(self._found())
 
     def recognise(self, image):
         self.recognised += 1
-        location = FakeLocation(self.found)
-        cards = [FakeCard('Sol Ring', 10.0), FakeCard('Black Lotus', 90.0)] if self.found else []
-        unread = [FakeCard(None, 170.0)] if self.found else []
+        found = self._found()
+        location = FakeLocation(found)
+        cards = [FakeCard('Sol Ring', 10.0), FakeCard('Black Lotus', 90.0)] if found else []
+        unread = [FakeCard(None, 170.0)] if found else []
         return types.SimpleNamespace(location=location, cards=cards, unread=unread,
                                      names=[card.name for card in cards])
 
@@ -179,6 +184,30 @@ def test_without_the_mat_the_focus_is_set_over_the_middle_of_the_frame():
     run_queued(service)
     assert service.fakes.sweep.regions == [('centre', (HEIGHT, WIDTH))]
     assert service.snapshot()['state'] == panel.DRAFT_READY
+    assert not service.focus_over_mat
+
+
+def test_a_mat_too_blurred_for_its_markers_is_found_after_focusing_on_the_middle_and_focused_on():
+    service = make_service(recogniser=FakeRecogniser(found=[False, True]))
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.fakes.sweep.regions == [('centre', (HEIGHT, WIDTH)), (100, 100, 800, 600)]
+    assert service.focus_over_mat
+
+
+def test_the_first_look_that_finds_the_mat_focuses_on_it_and_reads_again():
+    """The focus measured without the mat is noise: what was read at it is thrown away, not reported."""
+    service = make_service(recogniser=FakeRecogniser(found=[False, False, True]))
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    service.draft_look()
+    run_queued(service)
+    assert service.fakes.sweep.regions == [('centre', (HEIGHT, WIDTH)), (100, 100, 800, 600)]
+    assert service.fakes.recogniser.recognised == 2
+    assert service.snapshot()['look_count'] == 1 and service.snapshot()['last_look']['mat_found']
+    service.draft_look()
+    run_queued(service)
+    assert len(service.fakes.sweep.regions) == 2  # once over the mat is enough
 
 
 def test_a_look_reports_the_cards_read_and_those_that_were_not():

@@ -11,6 +11,12 @@ sweep finds the mat's focus and keeps it (mtg_cube_draft/runtime/focus_sweep.py)
 all of it once, so a look costs only a capture and the recognition. Leaving: the camera closes and goes back to the
 app.
 
+The focus is measured over the mat, never taken from a config (mtg_cube_draft DESIGN.md section 4). Without the mat
+in view a sweep measures noise: on the robot, with nothing to see, it read the same sharpness from 0 to 800 and
+settled on 475. So a mat not found on entering gets a sweep over the middle of the frame (it may only be too blurred
+for its markers) and a second try; if it is still not found, the first look that finds it sweeps again over it
+before reading.
+
 What happens shows on the touch panel, which runs on this machine: the 'draft' key of the app status (snapshot,
 layout in robot_link/panel.py) and the frames of the panel's frame server (frame), each capture with the cards it
 read outlined in green and the ones it could not in red.
@@ -83,8 +89,10 @@ class DraftService:
         self._frame = None  # the panel's drafting frame: {'image': JPEG bytes, 'timestamp', 'format': '.jpg'}
         self._reserved = False
         self.camera = None
+        self.library = None
         self.recogniser = None
         self.focus = None
+        self.focus_over_mat = False
 
     def start(self) -> None:
         threading.Thread(target=self._run, name='draft_service', daemon=True).start()
@@ -166,26 +174,44 @@ class DraftService:
             if not self.usb_camera.reserve(timeout=self.reserve_timeout):
                 # the app's camera thread did not answer: try anyway, the open says whether the device is free
                 print('Drafting: the app camera did not let the device go in time')
-        library = self.library_loader()
-        self.recogniser = library['recogniser']
+        self.library = self.library_loader()
+        self.recogniser = self.library['recogniser']
+        self.focus, self.focus_over_mat = None, False
         camera = self.camera_factory(self.camera_parameters)
         self.camera = camera
         camera.open()
-        first = camera.capture()
-        location = self.recogniser.locate(first)
-        region = library['mat_region'](location, geometry=library['geometry'], image_shape=first.shape)
-        if region is None:
-            region = library['centre_region'](first.shape)
-        result = library['focus_sweep'].run(BeatingCamera(camera), region=region)
-        self.focus = result.focus
+        image = camera.capture()
+        location = self.recogniser.locate(image)
+        if not location.found:
+            # too blurred for the markers, maybe: focus on the middle of the frame, where the mat is aimed, and retry
+            self._sweep(region=self.library['centre_region'](image.shape), over_mat=False)
+            image = camera.fresh_capture()
+            location = self.recogniser.locate(image)
+        if location.found:
+            self._focus_on_mat(location, image_shape=image.shape)
+        elif self.verbose >= 1:
+            print('Drafting: mat not found; the first look that finds it sets the focus again')
         if self.verbose >= 1:
-            print(f'Drafting: focus {result.focus} after {len(result.samples)} values in {result.seconds:.1f} s '
-                  f'({"over the mat" if location.found else "mat not found, over the middle of the frame"}); '
-                  f'ready {time.monotonic() - started:.1f} s after entering')
+            print(f'Drafting: ready {time.monotonic() - started:.1f} s after entering')
         if not self.wanted():
             return  # left while starting: the stop queued behind this closes it
         self._publish_frame(camera.fresh_capture(), recognition=None)
         self._set_state(panel.DRAFT_READY)
+
+    def _sweep(self, region, over_mat: bool) -> None:
+        result = self.library['focus_sweep'].run(BeatingCamera(self.camera), region=region)
+        self.focus, self.focus_over_mat = result.focus, over_mat
+        if self.verbose >= 1:
+            print(f'Drafting: focus {result.focus} after {len(result.samples)} values in {result.seconds:.1f} s, '
+                  f'{"over the mat" if over_mat else "over the middle of the frame"}')
+
+    def _focus_on_mat(self, location, image_shape) -> bool:
+        """Sweep over the mat's field; False when the mat is too far out of the frame for a region."""
+        region = self.library['mat_region'](location, geometry=self.library['geometry'], image_shape=image_shape)
+        if region is None:
+            return False
+        self._sweep(region=region, over_mat=True)
+        return True
 
     def _stop(self) -> None:
         if self.camera is not None:
@@ -194,7 +220,7 @@ class DraftService:
         if self._reserved and self.usb_camera is not None:
             self.usb_camera.release()
         self._reserved = False
-        self.recogniser = None
+        self.recogniser = self.library = None
         with self._lock:
             self._state, self._error, self._frame, self._look_pending = None, None, None, False
         if self.verbose >= 1:
@@ -210,6 +236,11 @@ class DraftService:
         started = time.monotonic()
         image = self.camera.fresh_capture()
         recognition = self.recogniser.recognise(image)
+        if recognition.location.found and not self.focus_over_mat:
+            # the first sight of the mat since entering: what was read was at a focus measured without it
+            if self._focus_on_mat(recognition.location, image_shape=image.shape):
+                image = self.camera.fresh_capture()
+                recognition = self.recogniser.recognise(image)
         look = {
             'mat_found': bool(recognition.location.found),
             'cards': sorted(recognition.names),
