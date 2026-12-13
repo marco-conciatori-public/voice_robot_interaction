@@ -143,6 +143,28 @@ def test_the_drafting_frame_is_shown_whole_in_the_mat_area():
     assert app.surface.get_at((mat.left + 2, mat.centery))[:3] == ui.FACE_BACKGROUND  # whole, not cropped
 
 
+@pytest.mark.parametrize('rotation', [90, 0])
+def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation):
+    """Seen on the robot: the title in the big font did not fit the landscape strip and was cut to "DRAFT...". The
+    names of real cards can be long; those are allowed to be cut, nothing else."""
+    app = make_app(rotation, mode=EYES)
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=DRAFTING))
+    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=READY))
+    cut = []
+    original = ui.fit_text
+
+    def spy(font, text, max_width):
+        result = original(font, text, max_width)
+        if result != text:
+            cut.append(text)
+        return result
+
+    monkeypatch.setattr(ui, 'fit_text', spy)
+    app.draw()
+    assert app.drawn_key[0] == 'draft'
+    assert not cut, cut
+
+
 def test_a_long_look_ends_in_a_count_of_what_did_not_fit():
     names = [f'Card number {index}' for index in range(40)]
     app = drafting_app(draft=dict(READY, last_look=dict(READY['last_look'], cards=names)))

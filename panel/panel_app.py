@@ -780,7 +780,9 @@ class PanelApp:
                          'centre', mat.width - 2 * mm(3))
         strip = rects['strip'].inflate(-2 * mm(1.5), -2 * mm(2))
         y = strip.top + mm(3)
-        ui.draw_text(surface, self.big_font, 'DRAFTING', ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
+        # the strip is a fifth of the screen in landscape: the big font only where the title fits whole
+        title_font = self.big_font if self.big_font.size('DRAFTING')[0] <= strip.width else self.font
+        ui.draw_text(surface, title_font, 'DRAFTING', ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
         y += mm(6)
         for text in ui.wrap_text(self.font, state_text, strip.width, max_lines=3):
             ui.draw_text(surface, self.font, text, state_colour, (strip.left, y), max_width=strip.width)
@@ -791,8 +793,10 @@ class PanelApp:
         self.draw_buttons()
         y = look.bottom + mm(4)
         if line:
-            ui.draw_text(surface, self.small_font, line, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
-            y += self.small_font.get_linesize() + mm(1)
+            for text in ui.wrap_text(self.small_font, line, strip.width, max_lines=2):
+                ui.draw_text(surface, self.small_font, text, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
+                y += self.small_font.get_linesize()
+            y += mm(1)
         line_height = self.small_font.get_linesize()
         for index, name in enumerate(names):
             if y + 2 * line_height > strip.bottom and index < len(names) - 1:
