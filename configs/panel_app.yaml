@@ -43,10 +43,6 @@ confirm_timeout: 4.0   # seconds for the second tap on restart / reboot / shutdo
 log_lines: 40          # main app journal lines on the System page
 log_refresh_interval: 5.0  # seconds between fetches of that log, only while the System page is shown
 
-# battery percentage shown next to the voltage (same values as the RDK X3 global_constants.py)
-battery_min_voltage: 6.6
-battery_max_voltage: 8.4
-
 jetson_thermal_zone_type: 'CPU-therm'
 
 # What the screen shows (panel/screen_modes.py): the face (mantis eyes) or the HUD when idle, the app's pages after

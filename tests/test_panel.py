@@ -145,7 +145,7 @@ ROBOT_STATUS = {
     'seq': 1, 'time': 0, 'uptime': 100,
     'robot': {'mode': 'user_controlled', 'sub_mode': 'wheels', 'modes': [], 'target': 'person', 'targets': [],
               'vision_model': 'yolov8s_640x480_bernoulli2_nv12.bin', 'vision_models': [], 'speed_coefficient': 0.8,
-              'battery_voltage': 7.5, 'connected_controllers': 1, 'ros2_vr': 'inactive',
+              'battery_voltage': 7.5, 'battery_percent': 25, 'connected_controllers': 1, 'ros2_vr': 'inactive',
               'lidar_listener': 'processing', 'hotspot': 'inactive', 'headlight_on': True,
               'internal_light_effect': 0, 'voice_session_active': False, 'voice_session_source': None,
               'jetson_command_link': True},

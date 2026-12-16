@@ -586,7 +586,7 @@ def test_the_hud_presents_only_what_changed(monkeypatch):
     camera[0] = (frame, 1.0)  # a camera frame: the whole HUD
     app.draw()
     assert presented[-1] == [area]
-    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=dict(robot, battery_voltage=7.0)))
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=dict(robot, battery_voltage=7.0, battery_percent=5)))
     app.draw()
     assert presented[-1] == [parts['gauges']]
 
@@ -675,7 +675,7 @@ def test_the_battery_is_on_the_landscape_status_page(monkeypatch):
     monkeypatch.setattr(ui, 'draw_text', spy)
     app.tab = panel_app.TAB_STATUS
     app.draw()
-    assert 'Battery' in drawn and '7.5 V  50%' in drawn
+    assert 'Battery' in drawn and '7.5 V  25%' in drawn
 
 
 def test_the_camera_is_wanted_only_while_the_hud_shows():

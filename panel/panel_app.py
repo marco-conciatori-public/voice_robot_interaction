@@ -891,12 +891,13 @@ class PanelApp:
         return None
 
     def battery_values(self):
-        """(voltage, percentage) of the battery, None if unknown."""
-        voltage = get(self.app_link.status(), 'robot', 'battery_voltage')
-        if not voltage:
+        """(voltage, percentage) of the RDK X3 battery, None if unknown. Both come from the RDK X3, smoothed, the
+        percentage from a LiPo discharge curve (robot_link/battery.py)."""
+        robot = get(self.app_link.status(), 'robot')
+        voltage, percent = get(robot, 'battery_voltage'), get(robot, 'battery_percent')
+        if voltage is None or percent is None:
             return None
-        low, high = self.p['battery_min_voltage'], self.p['battery_max_voltage']
-        return voltage, max(0, min(100, round((voltage - low) / (high - low) * 100)))
+        return voltage, percent
 
     def battery(self):
         """(text, colour) of the battery voltage and percentage."""
