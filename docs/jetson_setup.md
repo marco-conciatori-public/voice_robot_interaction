@@ -142,6 +142,14 @@ ssh jetson@<jetson address> mkdir -p GIT/voice_robot_interaction/mtg_cube_draft/
 scp data/cube/hash_database.npz jetson@<jetson address>:GIT/voice_robot_interaction/mtg_cube_draft/data/cube/
 ```
 
+Nor are the clips the drafting says its picks with (`offline/record_card_clips.py` records them on the PC, a few
+dozen a day). Copy them the same way whenever new ones are recorded; a card with no clip on the robot is shown
+and not said, and clips copied in during a draft are said from the next pick:
+```powershell
+ssh jetson@<jetson address> mkdir -p GIT/voice_robot_interaction/mtg_cube_draft/data/voice
+scp -r data/voice/cards jetson@<jetson address>:GIT/voice_robot_interaction/mtg_cube_draft/data/voice/
+```
+
 ## 5. Python with uv
 
 ```bash

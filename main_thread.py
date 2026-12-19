@@ -14,6 +14,7 @@ from sensors.camera.usb_camera import UsbCamera
 from hardware_interaction import HardwareInteraction
 from thread_shared_variables import SharedVariableManager
 from card_drafting.draft_service import DraftService
+from ethernet_connection.speaker_client import SpeakerClient
 from ethernet_connection.ethernet_client import EthernetClient
 from ethernet_connection.frame_streamer import FrameStreamerClient
 from ethernet_connection.panel_frame_server import PanelFrameServer
@@ -50,7 +51,12 @@ def main_thread(**kwargs):
     # drafting runs in the RDK X3's drafting sub-mode, told over the command channel; the panel shows it through
     # the status and the frames below.
     usb_camera = UsbCamera(shared_variable_manager=shared_variable_manager, verbose=verbose)
-    draft_service = DraftService(usb_camera=usb_camera)
+    # It says its picks the way the voice says its answers, through the audio_to_play queue that the loop at the end
+    # sends to the RDK X3's speaker, so the two never talk over each other on the one connection.
+    draft_service = DraftService(
+        usb_camera=usb_camera,
+        play_audio=lambda pcm: shared_variable_manager.add_to(queue_name='audio_to_play', value=pcm),
+    )
     draft_service.start()
     start_panel_status_server(voice_activity=voice_activity, draft_service=draft_service, verbose=verbose)
     PanelFrameServer(shared_variable_manager=shared_variable_manager, host=endpoints.JETSON_FRAME_HOST,
@@ -69,12 +75,12 @@ def main_thread(**kwargs):
     # The Google voice interaction (microphone -> Google AI reasoning -> TTS -> speaker playback) is gated behind
     # a single switch. The microphone and speakers now live on the RDK X3 main board, reached over the wired
     # link (mic stream in, TTS playback out). The Google API this feature uses has changed and needs reworking,
-    # so it is disabled for now (see main_thread.yaml).
-    speaker_client = None
+    # so it is disabled for now (see main_thread.yaml). The speaker is used either way: the card drafting says its
+    # picks with it.
+    speaker_client = SpeakerClient(verbose=verbose)
     if enable_voice_interaction:
         from google_ai_studio import service_interface
         from sensors.microphone.microphone_listener import MicrophoneListener
-        from ethernet_connection.speaker_client import SpeakerClient
 
         # Initialize the microphone listener (receives the RDK X3 microphone stream over the wired link). Built
         # before the service, which needs its status LED to report when each request is done.
@@ -98,9 +104,6 @@ def main_thread(**kwargs):
         google_ai_studio_service.start_services()
 
         microphone_listener.start_listening()
-
-        # TTS audio is played on the RDK X3 speakers (via the ReSpeaker), sent over the wired link.
-        speaker_client = SpeakerClient(verbose=verbose)
     elif verbose >= 1:
         print('Google voice interaction disabled (enable_voice_interaction=False).')
 
@@ -169,16 +172,14 @@ def main_thread(**kwargs):
 
     while True:
         thread_health.beat()
-        if enable_voice_interaction:
-            audio_to_play = shared_variable_manager.pop_from(queue_name='audio_to_play')
-            if audio_to_play is not None:
-                if verbose >= 2:
-                    print(f'Audio response received.')
-                # The speakers are on the RDK X3 (via the ReSpeaker); send the PCM there to be played.
-                speaker_client.send_audio(audio_to_play)
-                voice_activity.speech_sent(audio_to_play)
-            else:
-                time.sleep(0.2)
+        # the voice's answers and the drafting's picks
+        audio_to_play = shared_variable_manager.pop_from(queue_name='audio_to_play')
+        if audio_to_play is not None:
+            if verbose >= 2:
+                print(f'Audio response received.')
+            # The speakers are on the RDK X3 (via the ReSpeaker); send the PCM there to be played.
+            speaker_client.send_audio(audio_to_play)
+            voice_activity.speech_sent(audio_to_play)
         else:
             time.sleep(0.2)
         time.sleep(0.05)

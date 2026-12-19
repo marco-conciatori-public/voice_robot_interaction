@@ -37,6 +37,11 @@ engine chooses, the picture outlines the pick thick in its own colour (robot_lin
 status names it for the strip. No pick while a card could not be read: it might be the one to take, and DESIGN 7
 has the robot ask rather than pick blind; the red outline shows which, and the strip says so. Until the draft state
 tracks the pool (PLAN 3.1) every pick is made with nothing drafted, so by rating alone.
+
+The pick is also said out loud (mtg_cube_draft PLAN 2.4, DESIGN 7), with the clip recorded ahead for its card on the
+PC and copied to the submodule's data/voice/cards (docs/jetson_setup.md): queued for the speaker on the RDK X3 like
+every other thing the robot says, after the picture is out. A pick with no clip yet is shown and not said, so the
+voice comes in as the clips are recorded, a few dozen a day.
 """
 
 import os
@@ -52,6 +57,7 @@ import numpy
 import args
 import global_constants as gc
 from robot_link import panel
+from robot_link import endpoints
 from robot_link import thread_health
 from card_drafting.draft_camera import DraftCamera
 
@@ -128,11 +134,13 @@ class BeatingCamera:
 
 
 class DraftService:
-    def __init__(self, usb_camera=None, camera_factory=None, library_loader=None, **kwargs):
+    def __init__(self, usb_camera=None, camera_factory=None, library_loader=None, play_audio=None, **kwargs):
         """
         :param usb_camera: the app's camera (UsbCamera), reserved while drafting; None when there is none.
         :param camera_factory: builds the full resolution camera from the config's camera block (tests).
         :param library_loader: returns the mtg_cube_draft objects a draft needs (tests); see _load_library.
+        :param play_audio: queues PCM for the robot's speaker (24 kHz mono int16), to say the picks with; None says
+            nothing.
         """
         parameters = args.import_args(yaml_path=gc.CONFIG_FOLDER_PATH + 'drafting.yaml', **kwargs)
         self.verbose = parameters['verbose']
@@ -147,6 +155,7 @@ class DraftService:
         self.usb_camera = usb_camera
         self.camera_factory = camera_factory or (lambda camera: DraftCamera(verbose=self.verbose, **camera))
         self.library_loader = library_loader or self._load_library
+        self.play_audio = play_audio
 
         self._requests = queue.Queue()
         self._lock = threading.Lock()
@@ -250,6 +259,9 @@ class DraftService:
                 print('Drafting: the app camera did not let the device go in time')
         self.library = self.library_loader()
         self.recogniser = self.library['recogniser']
+        clips = self.library.get('card_clips')
+        if clips is not None and self.verbose >= 1:
+            print(f'Drafting: {len(clips)} card clips to say the picks with')
         remembered = self.remembered_focus()
         self.focus, self.focus_over_mat = remembered, False
         camera = self.camera_factory(self.camera_parameters)
@@ -424,12 +436,13 @@ class DraftService:
         }
         self._publish_frame(image, location=recognition.location, cards=recognition.cards, unread=recognition.unread,
                             pick=pick)
+        said = self._say(pick) if pick is not None else False
         with self._lock:
             self._last_look = look
             self._look_count += 1
         if self.verbose >= 1:
             lost = '' if look['mat_found'] else ', mat not found'
-            chosen = f', pick: {pick.name}' if pick is not None else ''
+            chosen = '' if pick is None else f', pick: {pick.name} ({"said" if said else "not said"})'
             print(f'Drafting: look {self._look_count}: {len(look["cards"])} cards, {look["unreadable"]} unreadable, '
                   f'{look["seconds"]} s{lost}{chosen}')
         if whole:
@@ -450,6 +463,23 @@ class DraftService:
         chosen = self.library['pick_engine'].pick(pack=[card.oracle_id for card in recognition.cards], pool=[],
                                                   pack_number=1, pick_number=1)
         return next(card for card in recognition.cards if card.oracle_id == chosen)
+
+    def _say(self, pick) -> bool:
+        """Says the pick out loud with the clip recorded for its card: queued for the speaker, so the drafting goes on
+        at once. False when there is nothing to say it with: no clip for the card yet (the panel shows it all the
+        same), no speaker, or a clip that would not play right, which the log names."""
+        clips = self.library.get('card_clips') if self.library is not None else None
+        if clips is None or self.play_audio is None:
+            return False
+        try:
+            pcm = clips.pcm(pick.oracle_id)
+        except ValueError as error:  # the library's ClipUnusable
+            print(f'Drafting: cannot say {pick.name}: {error}')
+            return False
+        if pcm is None:
+            return False
+        self.play_audio(pcm)
+        return True
 
     def _mat_whole(self, location, image_shape) -> bool:
         """Whether the mat's printed field, where the cards go, lies whole in the frame. Not the parking's own test,
@@ -530,6 +560,7 @@ class DraftService:
             sys.path.insert(0, LIBRARY_FOLDER)
         from mtg_cube_draft import paths
         from mtg_cube_draft.runtime import focus_sweep
+        from mtg_cube_draft.runtime.card_clips import CardClips
         from mtg_cube_draft.runtime.card_recogniser import CardRecogniser
         from mtg_cube_draft.runtime.hash_database import HashDatabase
         from mtg_cube_draft.runtime.mat_geometry import MatGeometry
@@ -544,4 +575,5 @@ class DraftService:
         sweep = focus_sweep.FocusSweep.from_parameters(focus_sweep.load_parameters())
         return {'recogniser': recogniser, 'geometry': geometry, 'focus_sweep': sweep,
                 'mat_region': focus_sweep.mat_region, 'centre_region': focus_sweep.centre_region,
-                'parking': ParkingGuide.from_config(geometry), 'pick_engine': PickOrder.from_config()}
+                'parking': ParkingGuide.from_config(geometry), 'pick_engine': PickOrder.from_config(),
+                'card_clips': CardClips.from_config(sample_rate=endpoints.SPEAKER_SAMPLE_RATE)}

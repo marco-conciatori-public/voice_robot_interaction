@@ -167,6 +167,22 @@ class FakePickEngine:
         return max(pack, key=lambda oracle_id: self.ratings.get(oracle_id, 0))
 
 
+class FakeClips:
+    """mtg_cube_draft's CardClips: the PCM recorded for each oracle id; a card without one has no clip yet."""
+
+    def __init__(self, clips=None, unusable=()):
+        self.clips = clips if clips is not None else {'oracle Black Lotus': b'I pick Black Lotus.'}
+        self.unusable = set(unusable)
+
+    def __len__(self):
+        return len(self.clips)
+
+    def pcm(self, oracle_id):
+        if oracle_id in self.unusable:
+            raise ValueError(f'{oracle_id}.wav is 1 channel(s), 16 bit, 16000 Hz')  # the library's ClipUnusable
+        return self.clips.get(oracle_id)
+
+
 class FakeUsbCamera:
     def __init__(self, lets_go=True):
         self.lets_go = lets_go
@@ -191,25 +207,30 @@ def focus_memory(tmp_path):
 
 
 def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0, steady=0.0,
-                 pick_engine=None):
+                 pick_engine=None, clips=None, speaker=True):
+    """speaker: whether the service has one to say its picks with; what it said is in service.fakes.said."""
     camera = camera if camera is not None else FakeCamera()
     pick_engine = pick_engine if pick_engine is not None else FakePickEngine()
     recogniser = recogniser if recogniser is not None else FakeRecogniser()
     parking = parking if parking is not None else FakeParking()
+    clips = clips if clips is not None else FakeClips()
     sweep = FakeSweep()
+    said = []
 
     def loader():
         if load_error is not None:
             raise load_error
         return {'recogniser': recogniser, 'geometry': SHEET, 'focus_sweep': sweep,
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
-                'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking, 'pick_engine': pick_engine}
+                'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking, 'pick_engine': pick_engine,
+                'card_clips': clips}
 
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
-                           camera_factory=lambda parameters: camera, library_loader=loader, verbose=0,
+                           camera_factory=lambda parameters: camera, library_loader=loader,
+                           play_audio=said.append if speaker else None, verbose=0,
                            focus_memory=MEMORY['path'], parking_hold_seconds=hold, parking_steady_seconds=steady)
     service.fakes = types.SimpleNamespace(camera=camera, recogniser=recogniser, sweep=sweep, parking=parking,
-                                          pick_engine=pick_engine)
+                                          pick_engine=pick_engine, clips=clips, said=said)
     return service
 
 
@@ -442,9 +463,12 @@ def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(
     from mtg_cube_draft.runtime.card_recogniser import CardRecogniser
     from mtg_cube_draft.runtime.parking import ParkingGuide
     from mtg_cube_draft.runtime.pick_engine import PickOrder
+    from mtg_cube_draft.runtime.card_clips import CardClips
     assert callable(focus_sweep.mat_region) and callable(CardRecogniser.locate)
     assert callable(ParkingGuide.check) and callable(ParkingGuide.target)
     assert PickOrder.from_config().cards  # the pick order is committed in the submodule, unlike the database
+    # the clips are gitignored too, but a missing folder is only no clips yet: every pick shown and not said
+    assert CardClips.from_config(sample_rate=24000).pcm('no such card') is None
 
 
 # ---------------------------------------------------------------------------------------------- parking and focus
@@ -749,6 +773,42 @@ def test_no_pick_when_the_mat_is_not_whole_in_the_frame():
     look = look_once(service)
     assert look['pick'] is None and not look['mat_whole']
     assert service.fakes.pick_engine.calls == []
+
+
+def test_the_pick_is_said_with_the_clip_recorded_for_its_card(capsys):
+    service = make_service(recogniser=FakeRecogniser(unread=0), clips=FakeClips({'oracle Black Lotus': b'lotus'}))
+    service.verbose = 1
+    look_once(service)
+    assert service.fakes.said == [b'lotus']
+    assert 'pick: Black Lotus (said)' in capsys.readouterr().out
+
+
+def test_a_pick_with_no_clip_yet_is_shown_and_not_said(capsys):
+    """The clips come a few dozen a day (mtg_cube_draft PLAN 2.4): the voice comes in bit by bit."""
+    service = make_service(recogniser=FakeRecogniser(unread=0), clips=FakeClips({'oracle Sol Ring': b'sol'}))
+    service.verbose = 1
+    look = look_once(service)
+    assert look['pick'] == 'Black Lotus' and service.fakes.said == []
+    assert 'pick: Black Lotus (not said)' in capsys.readouterr().out
+
+
+def test_nothing_is_said_without_a_pick():
+    service = make_service()  # one card it could not read: no pick
+    look_once(service)
+    assert service.fakes.said == []
+
+
+def test_a_clip_that_would_not_play_right_is_not_said_and_the_log_says_why(capsys):
+    """The speaker plays whatever it is sent: a clip at the wrong rate would be noise, and nothing would say so."""
+    service = make_service(recogniser=FakeRecogniser(unread=0), clips=FakeClips(unusable=['oracle Black Lotus']))
+    look = look_once(service)
+    assert look['pick'] == 'Black Lotus' and service.fakes.said == []
+    assert 'cannot say Black Lotus: oracle Black Lotus.wav is 1 channel(s), 16 bit, 16000 Hz' in capsys.readouterr().out
+
+
+def test_without_a_speaker_the_pick_is_only_shown():
+    service = make_service(recogniser=FakeRecogniser(unread=0), speaker=False)
+    assert look_once(service)['pick'] == 'Black Lotus'
 
 
 def test_no_pick_from_an_empty_mat():
