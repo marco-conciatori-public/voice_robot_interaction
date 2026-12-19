@@ -34,6 +34,10 @@ frame_quality: 80
 # at a time until the mat sits in the frame with room to spare (mtg_cube_draft's configs/parking.toml), for this many
 # seconds in a row, so a robot still being pushed into place is not taken as parked. LOOK ends it at once.
 parking_hold_seconds: 1.0
+# A new instruction replaces the one shown only once it has held for this many seconds: with the mat at the edge of
+# the view a marker is read in one frame and missed in the next, and the text flipped faster than it could be read.
+# The outline on the live view is each frame's own.
+parking_steady_seconds: 0.5
 
 # Where the focus last measured over the mat is kept, relative to this repo (output/ is gitignored). The camera opens
 # at it, so the first frame already sees the mat and only the sweep over the mat runs; the focus is still measured at

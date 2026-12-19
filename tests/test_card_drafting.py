@@ -115,12 +115,16 @@ class FakeSweep:
 
 class FakeParking:
     """mtg_cube_draft's ParkingGuide: the advice for each live frame from a list (the last one stays), parked by
-    default. on_check, if given, runs at every frame with its number, as something happening meanwhile."""
+    default. on_check, if given, runs at every frame with its number, as something happening meanwhile. rooms: the
+    smallest room advise() finds around a mat a look found, one per call (the last one stays): below 0 the mat's
+    field runs out of the frame."""
 
-    def __init__(self, moves=('parked',), on_check=None):
+    def __init__(self, moves=('parked',), on_check=None, rooms=(0.1,)):
         self.moves = list(moves)
         self.on_check = on_check
+        self.rooms = list(rooms)
         self.checked = 0
+        self.advised = 0
 
     def check(self, image):
         self.checked += 1
@@ -133,6 +137,11 @@ class FakeParking:
 
     def target(self, image_shape):
         return 78, 58, 2436, 1828
+
+    def advise(self, location, image_shape):
+        self.advised += 1
+        room = self.rooms.pop(0) if len(self.rooms) > 1 else self.rooms[0]
+        return types.SimpleNamespace(smallest_room=room)
 
 
 class FakeUsbCamera:
@@ -158,7 +167,7 @@ def focus_memory(tmp_path):
     return MEMORY['path']
 
 
-def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0):
+def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0, steady=0.0):
     camera = camera if camera is not None else FakeCamera()
     recogniser = recogniser if recogniser is not None else FakeRecogniser()
     parking = parking if parking is not None else FakeParking()
@@ -173,7 +182,7 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
 
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
                            camera_factory=lambda parameters: camera, library_loader=loader, verbose=0,
-                           focus_memory=MEMORY['path'], parking_hold_seconds=hold)
+                           focus_memory=MEMORY['path'], parking_hold_seconds=hold, parking_steady_seconds=steady)
     service.fakes = types.SimpleNamespace(camera=camera, recogniser=recogniser, sweep=sweep, parking=parking)
     return service
 
@@ -517,6 +526,120 @@ def test_the_live_frame_outlines_the_mat_amber_until_parked_then_green():
     assert red > blue + 80 and green > blue + 60  # amber
     # the parked frame is replaced by the still at once, so it is drawn here directly
     parked = parking.check(None)
-    service._publish_parking_frame(numpy.full((HEIGHT, WIDTH, 3), 90, numpy.uint8), advice=parked, guide=parking)
+    service._publish_parking_frame(numpy.full((HEIGHT, WIDTH, 3), 90, numpy.uint8), advice=parked, parked=True,
+                                   guide=parking)
     blue, green, red = colour_on_the_outline(service.frame())
     assert green > red + 60 and green > blue + 60
+
+
+def test_a_new_instruction_shows_only_once_it_has_held(monkeypatch):
+    """The mat at the edge of the view: a marker read in one frame and missed in the next flipped the text faster
+    than it could be read (Marco, 2026-12-19)."""
+    now = [100.0]
+    seen = []
+
+    def tick(number):
+        seen.append(service.snapshot()['parking'])
+        now[0] += 0.2
+
+    monkeypatch.setattr(draft_service.time, 'monotonic', lambda: now[0])
+    flicker = ['left', 'find', 'left', 'find', 'left']
+    parking = FakeParking(moves=flicker + ['turn_left'] * 4 + ['parked'], on_check=tick)
+    service = make_service(parking=parking, steady=0.5)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    shown = [advice['move'] for advice in seen[1:]]  # each snapshot shows the frame before it
+    assert shown[:5] == ['left'] * 5  # 'find' never held for 0.5 s
+    # turn_left from the sixth frame: held for 0.4 s at the eighth, 0.6 s at the ninth
+    assert shown[5:9] == ['left', 'left', 'left', 'turn_left']
+
+
+def test_the_outline_is_green_only_while_the_panel_says_parked(monkeypatch):
+    now = [100.0]
+    frames = []
+
+    def tick(number):
+        frames.append(service.frame())
+        now[0] += 0.2
+
+    monkeypatch.setattr(draft_service.time, 'monotonic', lambda: now[0])
+    # one parked frame among the moves: not held, so the panel still says left, and the outline stays amber
+    parking = FakeParking(moves=['left', 'parked', 'left', 'left'] + ['parked'] * 9, on_check=tick)
+    service = make_service(parking=parking, steady=0.5, hold=1.0)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    image = cv2.imdecode(numpy.frombuffer(frames[2]['image'], numpy.uint8), cv2.IMREAD_COLOR)
+    scale = service.frame_width / WIDTH
+    blue, green, red = image[round(200 * scale), round(1300 * scale)].astype(int)
+    assert red > blue + 80 and green > blue + 60  # amber, the frame that was parked on its own
+
+
+# ---------------------------------------------------------------------------------------------- back to the parking
+
+
+def test_a_look_that_finds_no_mat_brings_the_parking_back_then_the_focus():
+    """Marco, 2026-12-19: a LOOK tapped while only half the mat was in view ended the instructions, and every look
+    after it found no mat."""
+    states = []
+    parking = FakeParking(on_check=lambda number: states.append(service.snapshot()['state']))
+    # entering finds the mat; the look does not; after the parking it is found again
+    service = make_service(parking=parking, recogniser=FakeRecogniser(found=[True, False, True]))
+    service.remember_focus(270)  # as on the robot: no check of the first frame, so one sight of the mat per step
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.focus_over_mat and parking.checked == 1
+    service.draft_look()
+    run_queued(service)
+    assert parking.checked == 2 and states[-1] == panel.DRAFT_PARKING  # the live view and the advice again
+    assert service.fakes.sweep.regions == [(100, 100, 800, 600)] * 2  # the robot moved: the focus measured again
+    draft = service.snapshot()
+    assert draft['state'] == panel.DRAFT_READY and draft['parking'] is None
+    assert draft['look_count'] == 1 and not draft['last_look']['mat_found']  # what the look found stays shown
+
+
+def test_a_look_while_parking_with_no_mat_in_view_comes_back_to_the_parking():
+    """The case at the robot: the parking ended by the look, the mat nowhere, and the instructions are back."""
+    parking = FakeParking(moves=['find', 'find', 'parked'],
+                          on_check=lambda number: number == 1 and service.draft_look())
+    service = make_service(parking=parking, recogniser=FakeRecogniser(found=[False, False, True]))
+    service.remember_focus(270)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.snapshot()['last_look']['mat_found'] is False
+    assert parking.checked == 3  # one frame before the look, then the parking again until parked
+    assert service.fakes.sweep.regions == [(100, 100, 800, 600)]  # over the mat once it was found
+    assert service.snapshot()['state'] == panel.DRAFT_READY
+
+
+def test_a_look_whose_mat_runs_out_of_the_frame_brings_the_parking_back():
+    parking = FakeParking(rooms=[-0.02])
+    service = make_service(parking=parking)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    service.draft_look()
+    run_queued(service)
+    assert parking.checked == 2 and len(service.fakes.sweep.regions) == 2
+    assert service.snapshot()['last_look']['cards'] == ['Sol Ring', 'Black Lotus']  # what it could read, shown
+
+
+def test_a_look_whose_mat_is_only_near_the_edge_stays_ready():
+    """Below the parking's room to spare, but whole: every card was read, and a parking would only cost a sweep."""
+    parking = FakeParking(rooms=[0.01])
+    service = make_service(parking=parking)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    service.draft_look()
+    run_queued(service)
+    assert parking.advised == 1 and parking.checked == 1 and len(service.fakes.sweep.regions) == 1
+    assert service.snapshot()['state'] == panel.DRAFT_READY
+
+
+def test_leaving_during_the_parking_after_a_look_never_shows_ready():
+    parking = FakeParking(moves=['left'], on_check=lambda number: number == 3 and service.set_draft_mode(active=False))
+    service = make_service(parking=parking, recogniser=FakeRecogniser(found=[True, False]))
+    service.set_draft_mode(active=True)
+    parking.moves = ['parked', 'left']  # parked on entering, then pushed off before the look
+    run_queued(service)
+    service.draft_look()
+    run_queued(service)
+    assert service.snapshot() is None and service.fakes.camera.closed

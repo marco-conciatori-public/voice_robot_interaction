@@ -12,6 +12,11 @@ instruction at a time (mtg_cube_draft/runtime/parking.py) until the mat sits in 
 LOOK is tapped. Then the focus sweep finds the mat's focus and keeps it (mtg_cube_draft/runtime/focus_sweep.py). All
 of it once, so a look costs only a capture and the recognition. Leaving: the camera closes and goes back to the app.
 
+A look that cannot see the whole mat (not found, or its printed field running out of the frame) brings the parking
+back, and the focus sweep after it, since the robot is about to move. That is how a LOOK tapped while the mat was
+half in view, or a robot bumped between looks, gets its instructions again, with no button for it (Marco,
+2026-12-19: a LOOK tapped while parking had ended the instructions for good, both looks after it finding no mat).
+
 The focus is measured over the mat, never taken from a config (mtg_cube_draft DESIGN.md section 4). Without the mat
 in view a sweep measures noise: on the robot, with nothing to see, it read the same sharpness from 0 to 800 and
 settled on 475. The camera opens at the focus last measured over the mat, kept in a file (focus_memory), so its first
@@ -110,6 +115,7 @@ class DraftService:
         self.frame_width = parameters['frame_width']
         self.frame_quality = parameters['frame_quality']
         self.parking_hold_seconds = parameters['parking_hold_seconds']
+        self.parking_steady_seconds = parameters['parking_steady_seconds']
         self.focus_memory = os.path.join(gc.PROJECT_FOLDER_PATH, parameters['focus_memory'])
         self.usb_camera = usb_camera
         self.camera_factory = camera_factory or (lambda camera: DraftCamera(verbose=self.verbose, **camera))
@@ -228,29 +234,40 @@ class DraftService:
             if not self.recogniser.locate(image).found:
                 # too blurred for the markers, maybe: focus on the middle of the frame, where the mat is aimed
                 self._sweep(region=self.library['centre_region'](image.shape), over_mat=False)
-        if not self._park(started):
+        self._park_and_focus(started, since='entering')
+
+    def _park_and_focus(self, started: float, since: str) -> None:
+        """The parking, then the focus measured over the mat where the robot ended up, then ready. since: what
+        started is the time of, for the log."""
+        if not self._park(started, since=since):
             return  # left while parking: the stop queued behind this closes it
-        image = camera.fresh_capture()
+        image = self.camera.fresh_capture()
         location = self.recogniser.locate(image)
         if location.found:
             self._focus_on_mat(location, image_shape=image.shape)
         elif self.verbose >= 1:
             print('Drafting: mat not found; the first look that finds it sets the focus again')
         if self.verbose >= 1:
-            print(f'Drafting: ready {time.monotonic() - started:.1f} s after entering')
+            print(f'Drafting: ready {time.monotonic() - started:.1f} s after {since}')
         if not self.wanted():
             return  # left while starting: the stop queued behind this closes it
-        self._publish_frame(camera.fresh_capture(), recognition=None)
+        self._publish_frame(self.camera.fresh_capture(), recognition=None)
         self._set_state(panel.DRAFT_READY)
 
-    def _park(self, started: float) -> bool:
+    def _park(self, started: float, since: str) -> bool:
         """The live view and the parking advice, frame after frame, until the mat has sat in the frame with room to
         spare for parking_hold_seconds, or a look is asked for (go on from where the robot stands). False when the
-        drafting was left meanwhile."""
+        drafting was left meanwhile.
+
+        The instruction shown changes only once a new one has held for parking_steady_seconds: with the mat at the
+        edge of the view a marker is read in one frame and missed in the next, and the text flipped between "no mat
+        in sight" and a move faster than it could be read. The outline drawn is each frame's own."""
         guide = self.library['parking']
         self._set_state(panel.DRAFT_PARKING)
         parked_since = None
-        last_move = None
+        shown = None  # the advice on the panel
+        candidate, candidate_since = None, None  # a different move, and since when every frame has said it
+        logged_move = None
         frames = 0
         while True:
             thread_health.beat()
@@ -261,28 +278,35 @@ class DraftService:
                 look_asked = self._look_pending
             if look_asked:
                 if self.verbose >= 1:
-                    print(f'Drafting: parking ended by a look ({last_move})')
+                    print(f'Drafting: parking ended by a look ({shown.move if shown is not None else None})')
                 break
             image = self.camera.capture()
             advice = guide.check(image)
-            self._publish_parking_frame(image, advice=advice, guide=guide)
+            now = time.monotonic()
+            if shown is None or advice.move == shown.move:
+                shown, candidate = advice, None  # the same move: its distance follows at once
+            else:
+                if advice.move != candidate:
+                    candidate, candidate_since = advice.move, now
+                if now - candidate_since >= self.parking_steady_seconds:
+                    shown, candidate = advice, None
+            self._publish_parking_frame(image, advice=advice, parked=shown.ok, guide=guide)
             with self._lock:
-                self._parking = {'ok': bool(advice.ok), 'move': advice.move, 'instruction': advice.instruction}
+                self._parking = {'ok': bool(shown.ok), 'move': shown.move, 'instruction': shown.instruction}
             frames += 1
             if frames == 1 and self.verbose >= 1:
-                print(f'Drafting: live view {time.monotonic() - started:.1f} s after entering')
-            if advice.move != last_move:
+                print(f'Drafting: live view {now - started:.1f} s after {since}')
+            if shown.move != logged_move:
                 if self.verbose >= 1:
-                    print(f'Drafting: parking: {advice.instruction}')
-                last_move = advice.move
-            now = time.monotonic()
+                    print(f'Drafting: parking: {shown.instruction}')
+                logged_move = shown.move
             if not advice.ok:
                 parked_since = None
             elif parked_since is None:
                 parked_since = now
             if parked_since is not None and now - parked_since >= self.parking_hold_seconds:
                 if self.verbose >= 1:
-                    print(f'Drafting: parked, {frames} live frames, {time.monotonic() - started:.1f} s after entering')
+                    print(f'Drafting: parked, {frames} live frames, {time.monotonic() - started:.1f} s after {since}')
                 break
         with self._lock:
             self._parking = None
@@ -372,7 +396,23 @@ class DraftService:
         if self.verbose >= 1:
             print(f'Drafting: look {self._look_count}: {len(look["cards"])} cards, {look["unreadable"]} unreadable, '
                   f'{look["seconds"]} s{"" if look["mat_found"] else ", mat not found"}')
-        self._set_state(panel.DRAFT_READY)
+        if self._mat_whole(recognition.location, image_shape=image.shape):
+            self._set_state(panel.DRAFT_READY)
+            return
+        if self.verbose >= 1:
+            print('Drafting: the mat is not whole in the frame: back to the parking')
+        # the robot is about to move, and the focus with it: measured again over the mat once it is parked
+        self.focus_over_mat = False
+        self._park_and_focus(time.monotonic(), since='the look')
+
+    def _mat_whole(self, location, image_shape) -> bool:
+        """Whether the mat's printed field, where the cards go, lies whole in the frame. Not the parking's own test,
+        which wants room to spare around it: a look whose mat is merely near the edge still read every card, and
+        sending the robot back to the parking for it would only cost a sweep."""
+        if not location.found:
+            return False
+        smallest = self.library['parking'].advise(location, image_shape).smallest_room
+        return smallest is not None and smallest >= 0.0
 
     def _fail(self, error: str) -> None:
         with self._lock:
@@ -407,9 +447,9 @@ class DraftService:
         with self._lock:
             self._frame = {'image': encoded.tobytes(), 'timestamp': time.time(), 'format': '.jpg'}
 
-    def _publish_parking_frame(self, image, advice, guide) -> None:
-        """A live frame, shrunk for the panel: the frame less the room the mat needs in white, and the mat's field in
-        green once it sits inside it, amber until then."""
+    def _publish_parking_frame(self, image, advice, parked: bool, guide) -> None:
+        """A live frame, shrunk for the panel: the frame less the room the mat needs in white, and the mat's field
+        where this frame found it, in green while the panel says parked, amber until then."""
         height, width = image.shape[:2]
         scale = min(1.0, self.frame_width / width)
         small = cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
@@ -419,7 +459,7 @@ class DraftService:
                       cv2.LINE_AA)
         if advice.outline is not None:
             outline = (numpy.asarray(advice.outline, dtype=numpy.float64) * scale).round().astype('int32')
-            colour = _PARKED_COLOUR if advice.ok else _PARKING_COLOUR
+            colour = _PARKED_COLOUR if parked else _PARKING_COLOUR
             cv2.polylines(small, [outline], isClosed=True, color=colour, thickness=thickness, lineType=cv2.LINE_AA)
         ok, encoded = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, int(self.frame_quality)])
         if not ok:
