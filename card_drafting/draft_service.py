@@ -41,7 +41,8 @@ tracks the pool (PLAN 3.1) every pick is made with nothing drafted, so by rating
 The pick is also said out loud (mtg_cube_draft PLAN 2.4, DESIGN 7), with the clip recorded ahead for its card on the
 PC and copied to the submodule's data/voice/cards (docs/jetson_setup.md): queued for the speaker on the RDK X3 like
 every other thing the robot says, after the picture is out. A pick with no clip yet is shown and not said, so the
-voice comes in as the clips are recorded, a few dozen a day.
+voice comes in as the clips are recorded, a few dozen a day. A look that cannot pick because a card could not be
+read says so too (PLAN 2.6), with the library's fixed notice CANNOT_READ, recorded the same way.
 """
 
 import os
@@ -436,13 +437,21 @@ class DraftService:
         }
         self._publish_frame(image, location=recognition.location, cards=recognition.cards, unread=recognition.unread,
                             pick=pick)
-        said = self._say(pick) if pick is not None else False
+        refused = pick is None and whole and bool(recognition.unread)
+        if pick is not None:
+            said = self._say(pick.name, clip=lambda clips: clips.pcm(pick.oracle_id))
+        elif refused:
+            said = self._say('that a card cannot be read', clip=lambda clips: clips.notice_pcm(clips.CANNOT_READ))
+        else:
+            said = False
         with self._lock:
             self._last_look = look
             self._look_count += 1
         if self.verbose >= 1:
             lost = '' if look['mat_found'] else ', mat not found'
-            chosen = '' if pick is None else f', pick: {pick.name} ({"said" if said else "not said"})'
+            spoken = 'said' if said else 'not said'
+            chosen = f', pick: {pick.name} ({spoken})' if pick is not None else ''
+            chosen = f', no pick ({spoken})' if refused else chosen
             print(f'Drafting: look {self._look_count}: {len(look["cards"])} cards, {look["unreadable"]} unreadable, '
                   f'{look["seconds"]} s{lost}{chosen}')
         if whole:
@@ -464,17 +473,18 @@ class DraftService:
                                                   pack_number=1, pick_number=1)
         return next(card for card in recognition.cards if card.oracle_id == chosen)
 
-    def _say(self, pick) -> bool:
-        """Says the pick out loud with the clip recorded for its card: queued for the speaker, so the drafting goes on
-        at once. False when there is nothing to say it with: no clip for the card yet (the panel shows it all the
-        same), no speaker, or a clip that would not play right, which the log names."""
+    def _say(self, what: str, clip) -> bool:
+        """Says something out loud with a clip recorded on the PC: the pick with its card's clip, or a notice. Queued
+        for the speaker, so the drafting goes on at once. False when there is nothing to say it with: no clip for it
+        yet (the panel shows it all the same), no speaker, or a clip that would not play right, which the log names.
+        clip takes the library's CardClips and gives the PCM, or None."""
         clips = self.library.get('card_clips') if self.library is not None else None
         if clips is None or self.play_audio is None:
             return False
         try:
-            pcm = clips.pcm(pick.oracle_id)
+            pcm = clip(clips)
         except ValueError as error:  # the library's ClipUnusable
-            print(f'Drafting: cannot say {pick.name}: {error}')
+            print(f'Drafting: cannot say {what}: {error}')
             return False
         if pcm is None:
             return False

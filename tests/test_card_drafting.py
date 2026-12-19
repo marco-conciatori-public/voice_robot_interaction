@@ -170,9 +170,12 @@ class FakePickEngine:
 class FakeClips:
     """mtg_cube_draft's CardClips: the PCM recorded for each oracle id; a card without one has no clip yet."""
 
-    def __init__(self, clips=None, unusable=()):
+    CANNOT_READ = 'cannot_read'
+
+    def __init__(self, clips=None, unusable=(), notices=None):
         self.clips = clips if clips is not None else {'oracle Black Lotus': b'I pick Black Lotus.'}
         self.unusable = set(unusable)
+        self.notices = notices if notices is not None else {}
 
     def __len__(self):
         return len(self.clips)
@@ -181,6 +184,9 @@ class FakeClips:
         if oracle_id in self.unusable:
             raise ValueError(f'{oracle_id}.wav is 1 channel(s), 16 bit, 16000 Hz')  # the library's ClipUnusable
         return self.clips.get(oracle_id)
+
+    def notice_pcm(self, name):
+        return self.notices.get(name)
 
 
 class FakeUsbCamera:
@@ -792,8 +798,34 @@ def test_a_pick_with_no_clip_yet_is_shown_and_not_said(capsys):
     assert 'pick: Black Lotus (not said)' in capsys.readouterr().out
 
 
-def test_nothing_is_said_without_a_pick():
-    service = make_service()  # one card it could not read: no pick
+def test_nothing_is_said_from_an_empty_mat():
+    service = make_service(recogniser=FakeRecogniser(cards=(), unread=0),
+                           clips=FakeClips(notices={'cannot_read': b'cannot'}))
+    look_once(service)
+    assert service.fakes.said == []
+
+
+def test_a_look_that_cannot_read_a_card_says_so_instead_of_a_pick(capsys):
+    """mtg_cube_draft PLAN 2.6: the robot asks rather than pick blind, out loud too, as the panel outlines the card
+    in red."""
+    service = make_service(clips=FakeClips(notices={'cannot_read': b'cannot'}))  # one card it could not read
+    service.verbose = 1
+    look = look_once(service)
+    assert look['pick'] is None and service.fakes.said == [b'cannot']
+    assert ', no pick (said)' in capsys.readouterr().out
+
+
+def test_the_cannot_read_notice_not_recorded_yet_is_not_said(capsys):
+    service = make_service()
+    service.verbose = 1
+    look_once(service)
+    assert service.fakes.said == [] and ', no pick (not said)' in capsys.readouterr().out
+
+
+def test_a_mat_not_whole_says_nothing_since_the_parking_comes_back():
+    """Cards past the frame's edge are not read at all, so it is not a card it cannot read: the panel's
+    instructions are the answer."""
+    service = make_service(parking=FakeParking(rooms=[-0.02]), clips=FakeClips(notices={'cannot_read': b'cannot'}))
     look_once(service)
     assert service.fakes.said == []
 
