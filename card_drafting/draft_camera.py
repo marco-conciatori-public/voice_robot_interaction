@@ -29,9 +29,12 @@ class DraftCamera:
         self.video = None
         self._manual_focus = False
 
-    def open(self) -> None:
+    def open(self, focus: int = None) -> None:
         """Open and configure the camera, and read for settle_seconds: the first frames out of a UVC camera are
-        dark or green, until auto exposure and white balance settle. Raises RuntimeError when it cannot."""
+        dark or green, until auto exposure and white balance settle. Raises RuntimeError when it cannot.
+
+        focus: a manual focus to start at, set before the settling so the lens travels meanwhile; None leaves the
+        camera's own autofocus, which settles once at opening and missed the mat in about half the opens."""
         if self.capture_backend:
             backend = getattr(cv2, self.capture_backend, None)
             if backend is None:
@@ -56,11 +59,15 @@ class DraftCamera:
         if (width, height) != (self.width, self.height):
             self.close()
             raise RuntimeError(f'the arm camera gave {width}x{height}, not {self.width}x{self.height}')
+        if focus is not None:
+            # once the stream runs, since a camera may reset its controls when it starts streaming
+            self.set_focus(focus)
         deadline = time.monotonic() + self.settle_seconds
         while time.monotonic() < deadline:
             self.capture()
         if self.verbose >= 1:
-            print(f'Drafting: arm camera open at {width}x{height}')
+            print(f'Drafting: arm camera open at {width}x{height}, '
+                  f'{"its own focus" if focus is None else f"focus {focus}, the last one measured"}')
 
     def set_focus(self, value: int) -> None:
         """Manual focus (0 to 800 on this camera). The camera only moves the lens with its autofocus off."""

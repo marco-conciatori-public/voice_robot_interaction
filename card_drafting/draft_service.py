@@ -6,23 +6,29 @@ owns the sub-mode and says when it starts and ends (set_draft_mode, a state it a
 touch panel's "look and choose" comes through it too (draft_look). Both arrive on the command channel's receiver
 thread, so they only queue work: the start-up and a look take seconds, and run here on a thread of their own.
 
-Entering: the app's camera gives the device up (UsbCamera.reserve), the camera opens at full resolution, the focus
-sweep finds the mat's focus and keeps it (mtg_cube_draft/runtime/focus_sweep.py), and the hash database is loaded,
-all of it once, so a look costs only a capture and the recognition. Leaving: the camera closes and goes back to the
-app.
+Entering: the app's camera gives the device up (UsbCamera.reserve), the hash database is loaded, and the camera
+opens at full resolution. Then the parking (mtg_cube_draft PLAN 1.5): the panel shows the camera live with one
+instruction at a time (mtg_cube_draft/runtime/parking.py) until the mat sits in the frame with room to spare, or
+LOOK is tapped. Then the focus sweep finds the mat's focus and keeps it (mtg_cube_draft/runtime/focus_sweep.py). All
+of it once, so a look costs only a capture and the recognition. Leaving: the camera closes and goes back to the app.
 
 The focus is measured over the mat, never taken from a config (mtg_cube_draft DESIGN.md section 4). Without the mat
 in view a sweep measures noise: on the robot, with nothing to see, it read the same sharpness from 0 to 800 and
-settled on 475. So a mat not found on entering gets a sweep over the middle of the frame (it may only be too blurred
-for its markers) and a second try; if it is still not found, the first look that finds it sweeps again over it
-before reading.
+settled on 475. The camera opens at the focus last measured over the mat, kept in a file (focus_memory), so its first
+frame already sees the mat from wherever the robot is parked this time, which the parking needs, and only the sweep
+over the mat runs: about 15 s, where the camera's own focus, missing the mat in half the opens, cost a second sweep
+over the middle of the frame and 30 s. With no focus kept yet, the first frame is checked, and a mat not found gets
+that sweep over the middle of the frame (it may only be too blurred for its markers) before the parking; if the mat
+is still not found after it, the first look that finds it sweeps again over it before reading.
 
 What happens shows on the touch panel, which runs on this machine: the 'draft' key of the app status (snapshot,
-layout in robot_link/panel.py) and the frames of the panel's frame server (frame), each capture with the cards it
-read outlined in green and the ones it could not in red.
+layout in robot_link/panel.py) and the frames of the panel's frame server (frame): the live view while parking, with
+the mat's field outlined, then each capture with the cards it read outlined in green and the ones it could not in red.
 """
 
+import os
 import sys
+import json
 import time
 import queue
 import threading
@@ -45,6 +51,9 @@ _LOOK = 'look'
 
 _READ_COLOUR = (60, 200, 60)  # BGR
 _UNREAD_COLOUR = (40, 40, 230)
+_PARKED_COLOUR = _READ_COLOUR
+_PARKING_COLOUR = (0, 190, 255)  # amber: the mat, not yet where it has to be
+_TARGET_COLOUR = (235, 235, 235)
 
 
 def reading_order(recognition) -> list:
@@ -100,6 +109,8 @@ class DraftService:
         self.database = parameters['database']
         self.frame_width = parameters['frame_width']
         self.frame_quality = parameters['frame_quality']
+        self.parking_hold_seconds = parameters['parking_hold_seconds']
+        self.focus_memory = os.path.join(gc.PROJECT_FOLDER_PATH, parameters['focus_memory'])
         self.usb_camera = usb_camera
         self.camera_factory = camera_factory or (lambda camera: DraftCamera(verbose=self.verbose, **camera))
         self.library_loader = library_loader or self._load_library
@@ -112,6 +123,7 @@ class DraftService:
         self._error = None
         self._look_count = 0
         self._last_look = None
+        self._parking = None  # the last live frame's parking advice, for the panel, while parking
         self._frame = None  # the panel's drafting frame: {'image': JPEG bytes, 'timestamp', 'format': '.jpg'}
         self._reserved = False
         self.camera = None
@@ -135,10 +147,12 @@ class DraftService:
             if active:
                 # a new drafting: nothing from the last one is shown
                 self._state, self._error, self._look_count, self._last_look = panel.DRAFT_STARTING, None, 0, None
+                self._parking = None
         self._requests.put(_START if active else _STOP)
 
     def draft_look(self) -> None:
-        """robot_link.drafting.CMD_DRAFT_LOOK. One asked for while another waits is the same look."""
+        """robot_link.drafting.CMD_DRAFT_LOOK. One asked for while another waits is the same look. Asked while
+        parking, it also ends the parking where the robot stands: the look follows the focus sweep."""
         with self._lock:
             if not self._wanted or self._look_pending:
                 return
@@ -158,7 +172,8 @@ class DraftService:
             if self._state is None:
                 return None
             return {'state': self._state, 'error': self._error, 'look_count': self._look_count,
-                    'last_look': dict(self._last_look) if self._last_look is not None else None}
+                    'last_look': dict(self._last_look) if self._last_look is not None else None,
+                    'parking': dict(self._parking) if self._parking is not None else None}
 
     def frame(self):
         """The drafting frame for the panel's frame server, None before the first or outside the drafting."""
@@ -202,17 +217,21 @@ class DraftService:
                 print('Drafting: the app camera did not let the device go in time')
         self.library = self.library_loader()
         self.recogniser = self.library['recogniser']
-        self.focus, self.focus_over_mat = None, False
+        remembered = self.remembered_focus()
+        self.focus, self.focus_over_mat = remembered, False
         camera = self.camera_factory(self.camera_parameters)
         self.camera = camera
-        camera.open()
-        image = camera.capture()
+        camera.open(focus=remembered)
+        if remembered is None:
+            # no focus measured here yet: the camera's own may have missed the mat, and the parking needs to see it
+            image = camera.capture()
+            if not self.recogniser.locate(image).found:
+                # too blurred for the markers, maybe: focus on the middle of the frame, where the mat is aimed
+                self._sweep(region=self.library['centre_region'](image.shape), over_mat=False)
+        if not self._park(started):
+            return  # left while parking: the stop queued behind this closes it
+        image = camera.fresh_capture()
         location = self.recogniser.locate(image)
-        if not location.found:
-            # too blurred for the markers, maybe: focus on the middle of the frame, where the mat is aimed, and retry
-            self._sweep(region=self.library['centre_region'](image.shape), over_mat=False)
-            image = camera.fresh_capture()
-            location = self.recogniser.locate(image)
         if location.found:
             self._focus_on_mat(location, image_shape=image.shape)
         elif self.verbose >= 1:
@@ -224,6 +243,52 @@ class DraftService:
         self._publish_frame(camera.fresh_capture(), recognition=None)
         self._set_state(panel.DRAFT_READY)
 
+    def _park(self, started: float) -> bool:
+        """The live view and the parking advice, frame after frame, until the mat has sat in the frame with room to
+        spare for parking_hold_seconds, or a look is asked for (go on from where the robot stands). False when the
+        drafting was left meanwhile."""
+        guide = self.library['parking']
+        self._set_state(panel.DRAFT_PARKING)
+        parked_since = None
+        last_move = None
+        frames = 0
+        while True:
+            thread_health.beat()
+            with self._lock:
+                if not self._wanted:
+                    self._parking = None
+                    return False
+                look_asked = self._look_pending
+            if look_asked:
+                if self.verbose >= 1:
+                    print(f'Drafting: parking ended by a look ({last_move})')
+                break
+            image = self.camera.capture()
+            advice = guide.check(image)
+            self._publish_parking_frame(image, advice=advice, guide=guide)
+            with self._lock:
+                self._parking = {'ok': bool(advice.ok), 'move': advice.move, 'instruction': advice.instruction}
+            frames += 1
+            if frames == 1 and self.verbose >= 1:
+                print(f'Drafting: live view {time.monotonic() - started:.1f} s after entering')
+            if advice.move != last_move:
+                if self.verbose >= 1:
+                    print(f'Drafting: parking: {advice.instruction}')
+                last_move = advice.move
+            now = time.monotonic()
+            if not advice.ok:
+                parked_since = None
+            elif parked_since is None:
+                parked_since = now
+            if parked_since is not None and now - parked_since >= self.parking_hold_seconds:
+                if self.verbose >= 1:
+                    print(f'Drafting: parked, {frames} live frames, {time.monotonic() - started:.1f} s after entering')
+                break
+        with self._lock:
+            self._parking = None
+        self._set_state(panel.DRAFT_STARTING)
+        return True
+
     def _sweep(self, region, over_mat: bool) -> None:
         result = self.library['focus_sweep'].run(BeatingCamera(self.camera), region=region)
         self.focus, self.focus_over_mat = result.focus, over_mat
@@ -232,12 +297,38 @@ class DraftService:
                   f'{"over the mat" if over_mat else "over the middle of the frame"}')
 
     def _focus_on_mat(self, location, image_shape) -> bool:
-        """Sweep over the mat's field; False when the mat is too far out of the frame for a region."""
+        """Sweep over the mat's field, and keep the focus for the next opening; False when the mat is too far out
+        of the frame for a region."""
         region = self.library['mat_region'](location, geometry=self.library['geometry'], image_shape=image_shape)
         if region is None:
             return False
         self._sweep(region=region, over_mat=True)
+        self.remember_focus(self.focus)
         return True
+
+    def remembered_focus(self):
+        """The focus last measured over the mat (focus_memory), None when there is none or it cannot be read."""
+        try:
+            with open(self.focus_memory, encoding='utf-8') as file:
+                return int(json.load(file)['focus'])
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f'Drafting: the last focus could not be read from {self.focus_memory} ({type(e).__name__}: {e})')
+            return None
+
+    def remember_focus(self, focus: int) -> None:
+        """Keep a focus measured over the mat for the next opening. Written whole or not at all: a half file would
+        only be read as none."""
+        record = {'focus': int(focus), 'measured': time.strftime('%Y-%m-%d %H:%M:%S')}
+        temporary = self.focus_memory + '.tmp'
+        try:
+            os.makedirs(os.path.dirname(self.focus_memory) or '.', exist_ok=True)
+            with open(temporary, 'w', encoding='utf-8') as file:
+                json.dump(record, file)
+            os.replace(temporary, self.focus_memory)
+        except OSError as e:
+            print(f'Drafting: the focus could not be kept in {self.focus_memory} ({type(e).__name__}: {e})')
 
     def _stop(self) -> None:
         if self.camera is not None:
@@ -249,6 +340,7 @@ class DraftService:
         self.recogniser = self.library = None
         with self._lock:
             self._state, self._error, self._frame, self._look_pending = None, None, None, False
+            self._parking = None
         if self.verbose >= 1:
             print('Drafting: the arm camera is back to the app')
 
@@ -315,6 +407,26 @@ class DraftService:
         with self._lock:
             self._frame = {'image': encoded.tobytes(), 'timestamp': time.time(), 'format': '.jpg'}
 
+    def _publish_parking_frame(self, image, advice, guide) -> None:
+        """A live frame, shrunk for the panel: the frame less the room the mat needs in white, and the mat's field in
+        green once it sits inside it, amber until then."""
+        height, width = image.shape[:2]
+        scale = min(1.0, self.frame_width / width)
+        small = cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+        thickness = max(2, round(small.shape[1] / 300))
+        x, y, target_width, target_height = (round(value * scale) for value in guide.target(image.shape))
+        cv2.rectangle(small, (x, y), (x + target_width, y + target_height), _TARGET_COLOUR, max(1, thickness // 2),
+                      cv2.LINE_AA)
+        if advice.outline is not None:
+            outline = (numpy.asarray(advice.outline, dtype=numpy.float64) * scale).round().astype('int32')
+            colour = _PARKED_COLOUR if advice.ok else _PARKING_COLOUR
+            cv2.polylines(small, [outline], isClosed=True, color=colour, thickness=thickness, lineType=cv2.LINE_AA)
+        ok, encoded = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, int(self.frame_quality)])
+        if not ok:
+            return
+        with self._lock:
+            self._frame = {'image': encoded.tobytes(), 'timestamp': time.time(), 'format': '.jpg'}
+
     def _load_library(self) -> dict:
         """The mtg_cube_draft objects a draft needs, loaded again at every start so that a database copied in
         since (after a rebuild on the PC) is the one used."""
@@ -325,6 +437,7 @@ class DraftService:
         from mtg_cube_draft.runtime.card_recogniser import CardRecogniser
         from mtg_cube_draft.runtime.hash_database import HashDatabase
         from mtg_cube_draft.runtime.mat_geometry import MatGeometry
+        from mtg_cube_draft.runtime.parking import ParkingGuide
 
         database_path = paths.from_root(self.database)
         if not database_path.is_file():
@@ -333,4 +446,5 @@ class DraftService:
         recogniser = CardRecogniser.from_config(geometry=geometry, database=HashDatabase.load(database_path))
         sweep = focus_sweep.FocusSweep.from_parameters(focus_sweep.load_parameters())
         return {'recogniser': recogniser, 'geometry': geometry, 'focus_sweep': sweep,
-                'mat_region': focus_sweep.mat_region, 'centre_region': focus_sweep.centre_region}
+                'mat_region': focus_sweep.mat_region, 'centre_region': focus_sweep.centre_region,
+                'parking': ParkingGuide.from_config(geometry)}

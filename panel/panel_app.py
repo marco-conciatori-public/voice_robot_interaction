@@ -776,7 +776,7 @@ class PanelApp:
         if self.draft_surface is not None:
             surface.blit(self.draft_surface, self.draft_surface.get_rect(center=mat.center))
         else:
-            ui.draw_text(surface, self.font, 'the mat shows here once the focus is set', ui.FACE_DIM, mat.center,
+            ui.draw_text(surface, self.font, 'the camera shows here in a moment', ui.FACE_DIM, mat.center,
                          'centre', mat.width - 2 * mm(3))
         strip = rects['strip'].inflate(-2 * mm(1.5), -2 * mm(2))
         y = strip.top + mm(3)
@@ -784,7 +784,8 @@ class PanelApp:
         title_font = self.big_font if self.big_font.size('DRAFTING')[0] <= strip.width else self.font
         ui.draw_text(surface, title_font, 'DRAFTING', ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
         y += mm(6)
-        for text in ui.wrap_text(self.font, state_text, strip.width, max_lines=3):
+        # while parking the state is an instruction, the longest of them four lines in the landscape strip
+        for text in ui.wrap_text(self.font, state_text, strip.width, max_lines=4):
             ui.draw_text(surface, self.font, text, state_colour, (strip.left, y), max_width=strip.width)
             y += self.font.get_linesize()
         look = pygame.Rect(strip.left, y + mm(2), strip.width, mm(16))

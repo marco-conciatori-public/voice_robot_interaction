@@ -21,6 +21,10 @@ from test_panel_face import ROBOT, tap  # noqa: E402
 DRAFTING = dict(ROBOT, mode=panel.MODE_AUTONOMOUS, sub_mode=panel.SUB_MODE_DRAFTING)
 READY = {'state': panel.DRAFT_READY, 'error': None, 'look_count': 2,
          'last_look': {'mat_found': True, 'cards': ['Black Lotus', 'Sol Ring'], 'unreadable': 1, 'seconds': 4.2}}
+# the longest instruction mtg_cube_draft's parking gives
+LONGEST_ADVICE = 'Move the robot back about 14 cm, or the mat away'
+PARKING = {'state': panel.DRAFT_PARKING, 'error': None, 'look_count': 0, 'last_look': None,
+           'parking': {'ok': False, 'move': 'back', 'instruction': LONGEST_ADVICE}}
 
 
 def mm(value):
@@ -58,6 +62,10 @@ def test_in_portrait_the_mat_is_on_top():
 
 @pytest.mark.parametrize('draft, jetson_up, link, expected', [
     (READY, True, True, ('ready', ui.GREEN, True)),
+    (PARKING, True, True, (LONGEST_ADVICE, ui.YELLOW, True)),
+    (dict(PARKING, parking={'ok': True, 'move': 'parked', 'instruction': 'Parked well'}), True, True,
+     ('parked well', ui.GREEN, True)),
+    ({'state': panel.DRAFT_PARKING, 'parking': None}, True, True, ('parking: looking for the mat', ui.YELLOW, True)),
     ({'state': panel.DRAFT_STARTING}, True, True, (None, ui.YELLOW, False)),
     ({'state': panel.DRAFT_LOOKING}, True, True, (None, ui.YELLOW, False)),
     ({'state': panel.DRAFT_ERROR, 'error': 'no hash database'}, True, True, (None, ui.RED, False)),
@@ -143,13 +151,25 @@ def test_the_drafting_frame_is_shown_whole_in_the_mat_area():
     assert app.surface.get_at((mat.left + 2, mat.centery))[:3] == ui.FACE_BACKGROUND  # whole, not cropped
 
 
+def test_look_while_parking_asks_the_rdk_x3_too():
+    """It takes the robot as parked where it stands: the Jetson goes on to the focus and the look."""
+    app = drafting_app(draft=PARKING)
+    app.draw()
+    look = buttons(app)[draft_screen.LOOK_KEY]
+    assert look.enabled
+    tap(app, look.rect.center)
+    assert app.app_link.sent == [(panel.CMD_DRAFT_LOOK, None)]
+
+
 @pytest.mark.parametrize('rotation', [90, 0])
-def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation):
+@pytest.mark.parametrize('draft', [READY, PARKING])
+def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation, draft):
     """Seen on the robot: the title in the big font did not fit the landscape strip and was cut to "DRAFT...". The
-    names of real cards can be long; those are allowed to be cut, nothing else."""
+    names of real cards can be long; those are allowed to be cut, nothing else, the parking's longest instruction
+    included."""
     app = make_app(rotation, mode=EYES)
     app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=DRAFTING))
-    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=READY))
+    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=draft))
     cut = []
     original = ui.fit_text
 

@@ -28,3 +28,14 @@ database: data/cube/hash_database.npz
 # The frames shown on the touch panel: the capture shrunk to this width, as JPEG of this quality.
 frame_width: 1024
 frame_quality: 80
+
+# The parking guidance (mtg_cube_draft PLAN 1.5): on entering, the panel shows the camera live with one instruction
+# at a time until the mat sits in the frame with room to spare (mtg_cube_draft's configs/parking.toml), for this many
+# seconds in a row, so a robot still being pushed into place is not taken as parked. LOOK ends it at once.
+parking_hold_seconds: 1.0
+
+# Where the focus last measured over the mat is kept, relative to this repo (output/ is gitignored). The camera opens
+# at it, so the first frame already sees the mat and only the sweep over the mat runs; the focus is still measured at
+# every entering, never typed in (mtg_cube_draft DESIGN.md section 4). Missing or unreadable: the camera's own
+# focus, and a sweep over the middle of the frame if that misses the mat.
+focus_memory: output/drafting_focus.json

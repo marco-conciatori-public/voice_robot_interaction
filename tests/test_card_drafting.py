@@ -10,6 +10,7 @@ taken from the app, or a panel showing a look that never happened. The app camer
 socket faked (CLAUDE.md, Tests).
 """
 
+import os
 import types
 from pathlib import Path
 
@@ -29,14 +30,16 @@ class FakeCamera:
     def __init__(self, fail_open=False):
         self.fail_open = fail_open
         self.opened = False
+        self.opened_at_focus = 'not opened'
         self.closed = False
         self.focus = None
         self.captures = 0
 
-    def open(self):
+    def open(self, focus=None):
         if self.fail_open:
             raise RuntimeError('could not open the arm camera (/dev/video0)')
         self.opened = True
+        self.opened_at_focus = self.focus = focus
 
     def set_focus(self, value):
         self.focus = value
@@ -110,6 +113,28 @@ class FakeSweep:
         return types.SimpleNamespace(focus=250, samples={200: 1.0, 250: 2.0, 300: 1.5}, seconds=12.0)
 
 
+class FakeParking:
+    """mtg_cube_draft's ParkingGuide: the advice for each live frame from a list (the last one stays), parked by
+    default. on_check, if given, runs at every frame with its number, as something happening meanwhile."""
+
+    def __init__(self, moves=('parked',), on_check=None):
+        self.moves = list(moves)
+        self.on_check = on_check
+        self.checked = 0
+
+    def check(self, image):
+        self.checked += 1
+        if self.on_check is not None:
+            self.on_check(self.checked)
+        move = self.moves.pop(0) if len(self.moves) > 1 else self.moves[0]
+        outline = numpy.array([[300.0, 200.0], [2300.0, 200.0], [2400.0, 1700.0], [200.0, 1700.0]])
+        return types.SimpleNamespace(ok=move == 'parked', move=move, instruction=f'advice: {move}',
+                                     outline=outline if move != 'find' else None)
+
+    def target(self, image_shape):
+        return 78, 58, 2436, 1828
+
+
 class FakeUsbCamera:
     def __init__(self, lets_go=True):
         self.lets_go = lets_go
@@ -123,9 +148,20 @@ class FakeUsbCamera:
         self.calls.append('release')
 
 
-def make_service(camera=None, recogniser=None, usb=None, load_error=None):
+# where the service keeps the last focus, a fresh file per test (the focus_memory fixture)
+MEMORY = {}
+
+
+@pytest.fixture(autouse=True)
+def focus_memory(tmp_path):
+    MEMORY['path'] = str(tmp_path / 'output' / 'drafting_focus.json')
+    return MEMORY['path']
+
+
+def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0):
     camera = camera if camera is not None else FakeCamera()
     recogniser = recogniser if recogniser is not None else FakeRecogniser()
+    parking = parking if parking is not None else FakeParking()
     sweep = FakeSweep()
 
     def loader():
@@ -133,11 +169,12 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None):
             raise load_error
         return {'recogniser': recogniser, 'geometry': None, 'focus_sweep': sweep,
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
-                'centre_region': lambda shape: ('centre', shape[:2])}
+                'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking}
 
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
-                           camera_factory=lambda parameters: camera, library_loader=loader, verbose=0)
-    service.fakes = types.SimpleNamespace(camera=camera, recogniser=recogniser, sweep=sweep)
+                           camera_factory=lambda parameters: camera, library_loader=loader, verbose=0,
+                           focus_memory=MEMORY['path'], parking_hold_seconds=hold)
+    service.fakes = types.SimpleNamespace(camera=camera, recogniser=recogniser, sweep=sweep, parking=parking)
     return service
 
 
@@ -172,7 +209,7 @@ def test_entering_takes_the_camera_sets_the_focus_over_the_mat_and_gets_ready():
     run_queued(service)
 
     draft = service.snapshot()
-    assert draft == {'state': panel.DRAFT_READY, 'error': None, 'look_count': 0, 'last_look': None}
+    assert draft == {'state': panel.DRAFT_READY, 'error': None, 'look_count': 0, 'last_look': None, 'parking': None}
     assert usb.calls == ['reserve']
     assert service.fakes.camera.opened and service.fakes.camera.focus == 250
     assert service.fakes.sweep.regions == [(100, 100, 800, 600)]
@@ -350,7 +387,8 @@ def test_entering_again_after_a_failure_starts_afresh():
     service.set_draft_mode(active=False)
     run_queued(service)
     service.set_draft_mode(active=True)
-    assert service.snapshot() == {'state': panel.DRAFT_STARTING, 'error': None, 'look_count': 0, 'last_look': None}
+    assert service.snapshot() == {'state': panel.DRAFT_STARTING, 'error': None, 'look_count': 0, 'last_look': None,
+                                  'parking': None}
 
 
 def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(monkeypatch):
@@ -364,4 +402,121 @@ def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(
         service._load_library()
     from mtg_cube_draft.runtime import focus_sweep
     from mtg_cube_draft.runtime.card_recogniser import CardRecogniser
+    from mtg_cube_draft.runtime.parking import ParkingGuide
     assert callable(focus_sweep.mat_region) and callable(CardRecogniser.locate)
+    assert callable(ParkingGuide.check) and callable(ParkingGuide.target)
+
+
+# ---------------------------------------------------------------------------------------------- parking and focus
+
+
+def test_the_camera_opens_at_the_last_focus_measured_and_only_the_mat_is_swept():
+    """The camera's own focus missed the mat in half the opens, costing a sweep over the middle of the frame."""
+    service = make_service()
+    service.remember_focus(255)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.fakes.camera.opened_at_focus == 255
+    assert service.fakes.recogniser.located == 1  # after the parking only: the first frame needs no check
+    assert service.fakes.sweep.regions == [(100, 100, 800, 600)]
+    assert service.remembered_focus() == 250  # what the sweep measured now, for the next time
+
+
+def test_with_no_focus_kept_the_camera_keeps_its_own_and_the_sweep_is_kept_for_next_time():
+    service = make_service()
+    assert service.remembered_focus() is None
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.fakes.camera.opened_at_focus is None
+    assert service.remembered_focus() == 250
+
+
+def test_a_focus_measured_without_the_mat_is_not_kept():
+    service = make_service(recogniser=FakeRecogniser(found=False))
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.remembered_focus() is None
+
+
+def test_an_unreadable_focus_file_is_no_focus(focus_memory):
+    os.makedirs(os.path.dirname(focus_memory), exist_ok=True)
+    with open(focus_memory, 'w', encoding='utf-8') as file:
+        file.write('{"focus": ')
+    service = make_service()
+    assert service.remembered_focus() is None
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.snapshot()['state'] == panel.DRAFT_READY and service.remembered_focus() == 250
+
+
+def test_the_parking_shows_its_advice_and_the_live_view_until_the_robot_is_parked():
+    seen = []
+    parking = FakeParking(moves=['left', 'closer', 'parked'], on_check=lambda number: seen.append(service.snapshot()))
+    service = make_service(parking=parking)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert parking.checked == 3
+    assert [draft['state'] for draft in seen] == [panel.DRAFT_PARKING] * 3
+    # each frame's snapshot shows the advice of the frame before it
+    assert seen[1]['parking'] == {'ok': False, 'move': 'left', 'instruction': 'advice: left'}
+    assert seen[2]['parking']['move'] == 'closer'
+    assert service.snapshot()['state'] == panel.DRAFT_READY and service.snapshot()['parking'] is None
+    assert service.fakes.sweep.regions == [(100, 100, 800, 600)]  # the focus once parked, not before
+
+
+def test_the_parking_waits_for_the_robot_to_stay_parked(monkeypatch):
+    now = [100.0]
+
+    def tick(number):
+        now[0] += 0.4
+
+    monkeypatch.setattr(draft_service.time, 'monotonic', lambda: now[0])
+    parking = FakeParking(moves=['parked', 'left', 'parked'], on_check=tick)
+    service = make_service(parking=parking, hold=1.0)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    # parked, pushed off again, then parked at the third frame and seen so at 0.4 s steps until 1.0 s had passed
+    assert parking.checked == 6
+    assert service.snapshot()['state'] == panel.DRAFT_READY
+
+
+def test_a_look_while_parking_parks_the_robot_where_it_stands_and_looks():
+    parking = FakeParking(moves=['left'], on_check=lambda number: number == 2 and service.draft_look())
+    service = make_service(parking=parking)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert parking.checked == 2
+    assert service.fakes.sweep.regions == [(100, 100, 800, 600)]
+    assert service.fakes.recogniser.recognised == 1 and service.snapshot()['look_count'] == 1
+    assert service.snapshot()['state'] == panel.DRAFT_READY
+
+
+def test_leaving_while_parking_never_shows_ready():
+    parking = FakeParking(moves=['left'], on_check=lambda number: number == 3 and service.set_draft_mode(active=False))
+    service = make_service(parking=parking)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.snapshot() is None and service.frame() is None
+    assert service.fakes.camera.closed and service.fakes.sweep.regions == []
+
+
+def test_the_live_frame_outlines_the_mat_amber_until_parked_then_green():
+    frames = []
+    parking = FakeParking(moves=['left', 'parked'], on_check=lambda number: frames.append(service.frame()))
+    service = make_service(parking=parking)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    scale = service.frame_width / WIDTH
+
+    def colour_on_the_outline(frame):
+        image = cv2.imdecode(numpy.frombuffer(frame['image'], numpy.uint8), cv2.IMREAD_COLOR)
+        assert image.shape[1] == service.frame_width
+        return image[round(200 * scale), round(1300 * scale)].astype(int)  # the far edge's middle
+
+    blue, green, red = colour_on_the_outline(frames[1])  # drawn at the first frame, seen at the second
+    assert red > blue + 80 and green > blue + 60  # amber
+    # the parked frame is replaced by the still at once, so it is drawn here directly
+    parked = parking.check(None)
+    service._publish_parking_frame(numpy.full((HEIGHT, WIDTH, 3), 90, numpy.uint8), advice=parked, guide=parking)
+    blue, green, red = colour_on_the_outline(service.frame())
+    assert green > red + 60 and green > blue + 60

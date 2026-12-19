@@ -2,9 +2,10 @@
 The touch panel's drafting screen (mtg_cube_draft, docs/DESIGN.md section 7), shown in place of the eyes or the HUD
 while the robot is in the autonomous mode's drafting sub-mode (panel_app.py draws it).
 
-The mat on one side, as the Jetson's drafting sends it (its frames: the capture with the cards read outlined in green
-and those it could not read in red), and a strip on the other: the drafting's state, the Look button ("look and
-choose", sent to the RDK X3, which forwards it to the Jetson), and what the last look read. In landscape the mat
+The mat on one side, as the Jetson's drafting sends it (its frames: the camera live while it guides the parking, then
+the capture with the cards read outlined in green and those it could not read in red), and a strip on the other: the
+drafting's state (while parking, the one thing to do about it), the Look button ("look and choose", sent to the RDK
+X3, which forwards it to the Jetson), and what the last look read. In landscape the mat
 takes the screen's height at the A3 sheet's proportions and the strip the rest, about a fifth; in portrait the mat
 is on top.
 
@@ -54,6 +55,12 @@ def describe(draft, jetson_up: bool, command_link) -> tuple:
     state = draft.get('state')
     if state == panel.DRAFT_READY:
         return 'ready', ui.GREEN, True
+    if state == panel.DRAFT_PARKING:
+        # LOOK stays on: tapped while parking, it takes the robot as parked where it stands
+        parking = draft.get('parking') if isinstance(draft.get('parking'), dict) else {}
+        if parking.get('ok'):
+            return 'parked well', ui.GREEN, True
+        return parking.get('instruction') or 'parking: looking for the mat', ui.YELLOW, True
     if state == panel.DRAFT_STARTING:
         return 'starting: camera, focus, cards', ui.YELLOW, False
     if state == panel.DRAFT_LOOKING:
