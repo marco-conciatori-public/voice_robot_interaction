@@ -212,6 +212,7 @@ class PanelApp:
         self.font = pygame.font.Font(None, mm(parameters['font_mm']))
         self.small_font = pygame.font.Font(None, mm(parameters['small_font_mm']))
         self.big_font = pygame.font.Font(None, mm(parameters['big_font_mm']))
+        self.medium_font = pygame.font.Font(None, mm(parameters['medium_font_mm']))
 
         host = parameters['rdk_x3_host']
         common = {'retry_interval': parameters['retry_interval'], 'connect_timeout': parameters['connect_timeout'],
@@ -756,6 +757,7 @@ class PanelApp:
             draft, jetson_up=self.jetson_link.state() != status_link.STATE_DOWN,
             command_link=robot.get('jetson_command_link'))
         line, names = draft_screen.summary(draft)
+        pick = draft_screen.pick(draft)
         frame = self.draft_frames.latest()
         if frame is None:
             self.draft_surface, self.draft_frame_time = None, None
@@ -765,8 +767,8 @@ class PanelApp:
         self.flash = {key: until for key, until in self.flash.items() if until > now}
         if self.popup is not None and now > self.popup[2]:
             self.popup = None
-        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), self.pressed_key,
-               tuple(sorted(self.flash)), self.popup, self.screen_state())
+        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick,
+               self.pressed_key, tuple(sorted(self.flash)), self.popup, self.screen_state())
         if key == self.drawn_key:
             return
 
@@ -793,6 +795,18 @@ class PanelApp:
                                   action=lambda: self.send(self.app_link, panel.CMD_DRAFT_LOOK))]
         self.draw_buttons()
         y = look.bottom + mm(4)
+        picked = None
+        if pick is not None:
+            text, colour, large = pick
+            # the name as large as the strip holds it whole: the big font is about ten letters a line in landscape
+            choices = [(self.big_font, 3), (self.medium_font, 3), (self.font, 4)] if large else [(self.font, 3)]
+            font, lines = draft_screen.wrap_in_largest(choices, text, strip.width)
+            y += font.get_linesize() // 2 - self.small_font.get_linesize() // 2  # draw_text's y is a line's middle
+            for text_line in lines:
+                ui.draw_text(surface, font, text_line, colour, (strip.left, y), max_width=strip.width)
+                y += font.get_linesize()
+            y += mm(2)
+            picked = text if large else None
         if line:
             for text in ui.wrap_text(self.small_font, line, strip.width, max_lines=2):
                 ui.draw_text(surface, self.small_font, text, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
@@ -804,7 +818,8 @@ class PanelApp:
                 ui.draw_text(surface, self.small_font, f'+ {len(names) - index} more', ui.FACE_DIM,
                              (strip.left, y), max_width=strip.width)
                 break
-            ui.draw_text(surface, self.small_font, name, ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
+            colour = draft_screen.PICK_COLOUR if name == picked else ui.FACE_TEXT
+            ui.draw_text(surface, self.small_font, name, colour, (strip.left, y), max_width=strip.width)
             y += line_height
         self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
         self.present_full()

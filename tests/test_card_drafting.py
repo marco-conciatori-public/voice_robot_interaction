@@ -73,6 +73,7 @@ class FakeLocation:
 class FakeCard:
     def __init__(self, name, x_mm, y_mm=20.0):
         self.name = name
+        self.oracle_id = f'oracle {name}' if name else None
         self.x_mm = x_mm
         self.y_mm = y_mm
 
@@ -82,9 +83,12 @@ class FakeCard:
 
 
 class FakeRecogniser:
-    def __init__(self, found=True):
-        """found: whether the mat is in sight, or a list of it, one per locate or recognise (the last one stays)."""
+    def __init__(self, found=True, cards=('Sol Ring', 'Black Lotus'), unread=1):
+        """found: whether the mat is in sight, or a list of it, one per locate or recognise (the last one stays).
+        cards: the names read, side by side; unread: how many cards it could not read, to their right."""
         self.found = list(found) if isinstance(found, (list, tuple)) else [found]
+        self.card_names = list(cards)
+        self.unread_count = unread
         self.located = 0
         self.recognised = 0
 
@@ -99,8 +103,9 @@ class FakeRecogniser:
         self.recognised += 1
         found = self._found()
         location = FakeLocation(found)
-        cards = [FakeCard('Sol Ring', 10.0), FakeCard('Black Lotus', 90.0)] if found else []
-        unread = [FakeCard(None, 170.0)] if found else []
+        cards = [FakeCard(name, 10.0 + 80.0 * index) for index, name in enumerate(self.card_names)] if found else []
+        start = 10.0 + 80.0 * len(cards)
+        unread = [FakeCard(None, start + 80.0 * index) for index in range(self.unread_count)] if found else []
         return types.SimpleNamespace(location=location, cards=cards, unread=unread,
                                      names=[card.name for card in cards])
 
@@ -149,6 +154,19 @@ class FakeParking:
         return types.SimpleNamespace(smallest_room=room)
 
 
+class FakePickEngine:
+    """mtg_cube_draft's PickOrder: the best rated of the pack, by oracle id; unrated cards last."""
+
+    def __init__(self, ratings=None):
+        self.ratings = ratings if ratings is not None else {'oracle Black Lotus': 2400, 'oracle Sol Ring': 2200}
+        self.calls = []
+
+    def pick(self, pack, pool, pack_number, pick_number):
+        self.calls.append({'pack': list(pack), 'pool': list(pool), 'pack_number': pack_number,
+                           'pick_number': pick_number})
+        return max(pack, key=lambda oracle_id: self.ratings.get(oracle_id, 0))
+
+
 class FakeUsbCamera:
     def __init__(self, lets_go=True):
         self.lets_go = lets_go
@@ -172,8 +190,10 @@ def focus_memory(tmp_path):
     return MEMORY['path']
 
 
-def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0, steady=0.0):
+def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0, steady=0.0,
+                 pick_engine=None):
     camera = camera if camera is not None else FakeCamera()
+    pick_engine = pick_engine if pick_engine is not None else FakePickEngine()
     recogniser = recogniser if recogniser is not None else FakeRecogniser()
     parking = parking if parking is not None else FakeParking()
     sweep = FakeSweep()
@@ -183,12 +203,13 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
             raise load_error
         return {'recogniser': recogniser, 'geometry': SHEET, 'focus_sweep': sweep,
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
-                'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking}
+                'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking, 'pick_engine': pick_engine}
 
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
                            camera_factory=lambda parameters: camera, library_loader=loader, verbose=0,
                            focus_memory=MEMORY['path'], parking_hold_seconds=hold, parking_steady_seconds=steady)
-    service.fakes = types.SimpleNamespace(camera=camera, recogniser=recogniser, sweep=sweep, parking=parking)
+    service.fakes = types.SimpleNamespace(camera=camera, recogniser=recogniser, sweep=sweep, parking=parking,
+                                          pick_engine=pick_engine)
     return service
 
 
@@ -420,8 +441,10 @@ def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(
     from mtg_cube_draft.runtime import focus_sweep
     from mtg_cube_draft.runtime.card_recogniser import CardRecogniser
     from mtg_cube_draft.runtime.parking import ParkingGuide
+    from mtg_cube_draft.runtime.pick_engine import PickOrder
     assert callable(focus_sweep.mat_region) and callable(CardRecogniser.locate)
     assert callable(ParkingGuide.check) and callable(ParkingGuide.target)
+    assert PickOrder.from_config().cards  # the pick order is committed in the submodule, unlike the database
 
 
 # ---------------------------------------------------------------------------------------------- parking and focus
@@ -689,3 +712,68 @@ def test_the_top_down_view_puts_the_mat_millimetres_where_its_scale_says():
     assert px_per_mm == 2.0 and picture.shape[:2] == (594, 840)
     assert picture[220, 420].min() > 240  # the square's middle, (210, 110) mm
     assert picture[190, 420].max() < 15 and picture[220, 380].max() < 15  # 15 and 20 mm off it: the dark mat
+
+
+# ---------------------------------------------------------------------------------------------- the pick
+
+
+def look_once(service):
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    service.draft_look()
+    run_queued(service)
+    return service.snapshot()['last_look']
+
+
+def test_a_look_that_reads_every_card_picks_one():
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    look = look_once(service)
+    assert look['pick'] == 'Black Lotus' and look['mat_whole']
+    assert service.snapshot()['state'] == panel.DRAFT_READY
+    # nothing drafted yet, and no pack or pick count, until the draft state tracks them (mtg_cube_draft PLAN 3.1)
+    assert service.fakes.pick_engine.calls == [
+        {'pack': ['oracle Sol Ring', 'oracle Black Lotus'], 'pool': [], 'pack_number': 1, 'pick_number': 1}]
+
+
+def test_no_pick_while_a_card_could_not_be_read():
+    """The card it could not read might be the one to take: it asks rather than pick blind (DESIGN 7)."""
+    service = make_service()
+    look = look_once(service)
+    assert look['pick'] is None and look['unreadable'] == 1 and look['mat_whole']
+    assert service.fakes.pick_engine.calls == []
+
+
+def test_no_pick_when_the_mat_is_not_whole_in_the_frame():
+    """Cards past the frame's edge are not read at all, not even as unreadable: the parking comes back instead."""
+    service = make_service(recogniser=FakeRecogniser(unread=0), parking=FakeParking(rooms=[-0.02]))
+    look = look_once(service)
+    assert look['pick'] is None and not look['mat_whole']
+    assert service.fakes.pick_engine.calls == []
+
+
+def test_no_pick_from_an_empty_mat():
+    service = make_service(recogniser=FakeRecogniser(cards=(), unread=0))
+    look = look_once(service)
+    assert look['pick'] is None and look['cards'] == []
+    assert service.fakes.pick_engine.calls == []
+
+
+def test_the_pick_is_outlined_thick_in_its_own_colour():
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    look_once(service)
+    image = decoded(service.frame())
+    px_per_mm = service.frame_width / SHEET.width_mm
+    thin = max(2, round(service.frame_width / 400))
+
+    def pixel(x_px, y_mm=64.0):
+        return image[round(y_mm * px_per_mm), round(x_px)].astype(int)
+
+    pick_blue, pick_green, pick_red = (int(value) for value in reversed(panel.PICK_COLOUR))
+    edge = 90.0 * px_per_mm  # Black Lotus, the pick
+    blue, green, red = pixel(edge)
+    assert abs(blue - pick_blue) < 40 and abs(green - pick_green) < 40 and abs(red - pick_red) < 40
+    blue, green, red = pixel(edge + thin)  # past where a thin line ends, still on the thick one
+    assert blue > red + 100
+    blue, green, red = pixel(10.0 * px_per_mm)  # Sol Ring, read and not picked: thin and green
+    assert green > red + 60 and green > blue + 60
+    assert abs(int(pixel(10.0 * px_per_mm + 2 * thin)[1]) - 90) < 25  # past its thin line: the photo

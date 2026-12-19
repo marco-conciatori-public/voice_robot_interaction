@@ -25,6 +25,10 @@ READY = {'state': panel.DRAFT_READY, 'error': None, 'look_count': 2,
 LONGEST_ADVICE = 'Move the robot back about 14 cm, or the mat away'
 PARKING = {'state': panel.DRAFT_PARKING, 'error': None, 'look_count': 0, 'last_look': None,
            'parking': {'ok': False, 'move': 'back', 'instruction': LONGEST_ADVICE}}
+PICKED = dict(READY, last_look={'mat_found': True, 'mat_whole': True, 'cards': ['Sol Ring', 'Brazen Borrower'],
+                                'unreadable': 0, 'seconds': 4.2, 'pick': 'Brazen Borrower'})
+REFUSED = dict(READY, last_look={'mat_found': True, 'mat_whole': True, 'cards': ['Sol Ring'], 'unreadable': 2,
+                                 'seconds': 4.2, 'pick': None})
 
 
 def mm(value):
@@ -162,7 +166,7 @@ def test_look_while_parking_asks_the_rdk_x3_too():
 
 
 @pytest.mark.parametrize('rotation', [90, 0])
-@pytest.mark.parametrize('draft', [READY, PARKING])
+@pytest.mark.parametrize('draft', [READY, PARKING, PICKED, REFUSED])
 def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation, draft):
     """Seen on the robot: the title in the big font did not fit the landscape strip and was cut to "DRAFT...". The
     names of real cards can be long; those are allowed to be cut, nothing else, the parking's longest instruction
@@ -227,3 +231,77 @@ def test_the_autonomous_mode_keeps_the_screen_awake_while_drafting(monkeypatch):
         now[0] += app.p['sleep_after']
         app.update_screen()
         assert app.screen.display_on
+
+
+# ---------------------------------------------------------------------------------------------- the pick
+
+
+def test_the_pick_is_named_large_in_its_colour():
+    assert draft_screen.pick(PICKED) == ('Brazen Borrower', panel.PICK_COLOUR, True)
+
+
+def test_a_look_that_could_not_read_a_card_says_why_there_is_no_pick():
+    assert draft_screen.pick(REFUSED) == ('No pick: cannot read the 2 cards in red', ui.RED, False)
+    one = dict(REFUSED, last_look=dict(REFUSED['last_look'], unreadable=1))
+    assert draft_screen.pick(one)[0] == 'No pick: cannot read the card in red'
+
+
+@pytest.mark.parametrize('draft', [
+    dict(PICKED, state=panel.DRAFT_LOOKING),  # the next look under way: the last pick is out of date
+    dict(PICKED, state=panel.DRAFT_PARKING),
+    dict(REFUSED, last_look=dict(REFUSED['last_look'], mat_whole=False)),  # parked again since: its red is gone
+    dict(READY, last_look={'mat_found': True, 'mat_whole': True, 'cards': [], 'unreadable': 0, 'pick': None}),
+    dict(READY, last_look=None),
+    None,
+])
+def test_nothing_is_said_about_a_pick_when_there_is_none_to_tell(draft):
+    assert draft_screen.pick(draft) is None
+
+
+def test_a_name_goes_as_large_as_the_strip_holds_it_whole():
+    pygame.font.init()
+    big, normal = pygame.font.Font(None, mm(6.0)), pygame.font.Font(None, mm(3.2))
+    choices = [(big, 3), (normal, 4)]
+    width = mm(18)
+    assert draft_screen.wrap_in_largest(choices, 'Black Lotus', width) == (big, ['Black', 'Lotus'])
+    longest = 'Fable of the Mirror-Breaker // Reflection of Kiki-Jiki'
+    font, lines = draft_screen.wrap_in_largest(choices, longest, width)
+    assert font is normal and ' '.join(lines) == longest
+    font, lines = draft_screen.wrap_in_largest(choices, longest * 2, width)
+    assert font is normal and len(lines) == 4 and lines[-1].endswith('...')
+
+
+def drawn_texts(app):
+    drawn = []
+    original = ui.draw_text
+
+    def spy(surface, font, text, colour, *args, **kwargs):
+        drawn.append((text, tuple(colour)))
+        return original(surface, font, text, colour, *args, **kwargs)
+
+    ui.draw_text = spy
+    try:
+        app.draw()
+    finally:
+        ui.draw_text = original
+    return drawn
+
+
+def test_the_strip_shows_the_pick_and_marks_it_in_the_list():
+    drawn = drawn_texts(drafting_app(draft=PICKED))
+    colour = tuple(panel.PICK_COLOUR)
+    picked = [text for text, text_colour in drawn if text_colour == colour]
+    # the name, wrapped, then the same name in the list of what was read
+    assert ' '.join(picked[:-1]) == 'Brazen Borrower' and picked[-1] == 'Brazen Borrower'
+    assert ('Sol Ring', tuple(ui.FACE_TEXT)) in drawn
+
+
+def test_the_screen_is_drawn_again_when_the_pick_changes():
+    app = drafting_app(draft=PICKED)
+    app.draw()
+    presented = []
+    app.present_full = lambda: presented.append(1)
+    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=dict(
+        PICKED, last_look=dict(PICKED['last_look'], pick='Sol Ring'))))
+    app.draw()
+    assert presented == [1]

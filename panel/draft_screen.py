@@ -6,9 +6,10 @@ The mat on one side, as the Jetson's drafting sends it (its frames: the camera l
 the mat seen from above, warped to the A3 sheet's proportions, with the cards read outlined in green and those it
 could not read in red), and a strip on the other, drawn here from the status: the drafting's state (while parking,
 the one thing to do about it), the Look button ("look and choose", sent to the RDK X3, which forwards it to the
-Jetson), and what the last look read, in the picture's reading order; the pick's name joins it in phase 2. In
-landscape the mat takes the screen's height at the sheet's proportions, so the picture fills it, and the strip the
-rest, about a fifth; in portrait the mat is on top.
+Jetson), the pick's name in large type, in the colour of its outline on the picture (mtg_cube_draft PLAN 2.5,
+DESIGN 7), and what the last look read, in the picture's reading order. In landscape the mat takes the screen's
+height at the sheet's proportions, so the picture fills it, and the strip the rest, about a fifth; in portrait the
+mat is on top.
 
 Only layout and words here, so they are tested without drawing.
 """
@@ -24,6 +25,7 @@ from panel import ui
 MAT_ASPECT = math.sqrt(2)
 
 LOOK_KEY = 'draft_look'
+PICK_COLOUR = panel.PICK_COLOUR
 
 
 def layout(area, mm) -> dict:
@@ -84,3 +86,50 @@ def summary(draft) -> tuple:
         words.append(f'{look["unreadable"]} unreadable')
     words.append(f'{look.get("seconds", 0):.1f} s')
     return ' · '.join(words), cards
+
+
+def pick(draft):
+    """(text, colour, large) for the strip's line on the pick, None when there is nothing to say.
+
+    The pick's name, large: the primary signal (DESIGN 7). Or, when the last look saw the whole mat but could not read
+    a card, why there is no pick, which the red outline on the picture shows. Only while ready: once another look is
+    asked for the last pick is out of date, and while parking the instruction is what matters.
+    """
+    if not isinstance(draft, dict) or draft.get('state') != panel.DRAFT_READY:
+        return None
+    look = draft.get('last_look')
+    if not isinstance(look, dict):
+        return None
+    if look.get('pick'):
+        return look['pick'], PICK_COLOUR, True
+    unreadable = look.get('unreadable') or 0
+    if look.get('mat_whole') and unreadable:
+        cards = 'the card' if unreadable == 1 else f'the {unreadable} cards'
+        return f'No pick: cannot read {cards} in red', ui.RED, False
+    return None
+
+
+def wrap_in_largest(choices, text: str, max_width: int) -> tuple:
+    """(font, lines): text wrapped in the first of choices, (font, most lines) largest first, that holds it whole;
+    else in the last, cut where it must be. A card's name can run to "Fable of the Mirror-Breaker // Reflection of
+    Kiki-Jiki", which the large type in the landscape strip, about ten letters a line, cannot hold."""
+    words = str(text).split()
+    for font, max_lines in choices:
+        lines = _wrapped_whole(font, words, max_width)
+        if lines is not None and len(lines) <= max_lines:
+            return font, lines
+    return font, ui.wrap_text(font, text, max_width, max_lines=max_lines)
+
+
+def _wrapped_whole(font, words: list, max_width: int):
+    """words on as few lines of max_width as they go, each line as full as it can be (as ui.wrap_text breaks them),
+    or None when a word alone is wider. Never cuts, so trying a font costs nothing on the screen."""
+    lines = []
+    for word in words:
+        if font.size(word)[0] > max_width:
+            return None
+        if lines and font.size(f'{lines[-1]} {word}')[0] <= max_width:
+            lines[-1] = f'{lines[-1]} {word}'
+        else:
+            lines.append(word)
+    return lines

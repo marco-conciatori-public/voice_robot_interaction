@@ -31,6 +31,12 @@ layout in robot_link/panel.py) and the frames of the panel's frame server (frame
 the mat's field outlined, then stills of the mat seen from above (mtg_cube_draft PLAN 1.6, DESIGN 7), warped with the
 recogniser's own homography, with the cards it read outlined in green and the ones it could not in red. The strip
 beside it (state, LOOK, the names) is the panel's own, drawn from the status.
+
+A look that reads the whole mat also picks a card (mtg_cube_draft PLAN 2.5, DESIGN 7 and 8): the library's pick
+engine chooses, the picture outlines the pick thick in its own colour (robot_link panel.PICK_COLOUR), and the
+status names it for the strip. No pick while a card could not be read: it might be the one to take, and DESIGN 7
+has the robot ask rather than pick blind; the red outline shows which, and the strip says so. Until the draft state
+tracks the pool (PLAN 3.1) every pick is made with nothing drafted, so by rating alone.
 """
 
 import os
@@ -61,6 +67,7 @@ _UNREAD_COLOUR = (40, 40, 230)
 _PARKED_COLOUR = _READ_COLOUR
 _PARKING_COLOUR = (0, 190, 255)  # amber: the mat, not yet where it has to be
 _TARGET_COLOUR = (235, 235, 235)
+_PICK_COLOUR = tuple(reversed(panel.PICK_COLOUR))  # BGR, from the RGB the panel's strip shares
 
 
 def reading_order(recognition) -> list:
@@ -404,20 +411,28 @@ class DraftService:
             if self._focus_on_mat(recognition.location, image_shape=image.shape):
                 image = self.camera.fresh_capture()
                 recognition = self.recogniser.recognise(image)
+        seconds = round(time.monotonic() - started, 1)
+        whole = self._mat_whole(recognition.location, image_shape=image.shape)
+        pick = self._pick(recognition) if whole else None
         look = {
             'mat_found': bool(recognition.location.found),
+            'mat_whole': whole,
             'cards': [card.name for card in reading_order(recognition)],
             'unreadable': len(recognition.unread),
-            'seconds': round(time.monotonic() - started, 1),
+            'seconds': seconds,
+            'pick': pick.name if pick is not None else None,
         }
-        self._publish_frame(image, location=recognition.location, cards=recognition.cards, unread=recognition.unread)
+        self._publish_frame(image, location=recognition.location, cards=recognition.cards, unread=recognition.unread,
+                            pick=pick)
         with self._lock:
             self._last_look = look
             self._look_count += 1
         if self.verbose >= 1:
+            lost = '' if look['mat_found'] else ', mat not found'
+            chosen = f', pick: {pick.name}' if pick is not None else ''
             print(f'Drafting: look {self._look_count}: {len(look["cards"])} cards, {look["unreadable"]} unreadable, '
-                  f'{look["seconds"]} s{"" if look["mat_found"] else ", mat not found"}')
-        if self._mat_whole(recognition.location, image_shape=image.shape):
+                  f'{look["seconds"]} s{lost}{chosen}')
+        if whole:
             self._set_state(panel.DRAFT_READY)
             return
         if self.verbose >= 1:
@@ -425,6 +440,16 @@ class DraftService:
         # the robot is about to move, and the focus with it: measured again over the mat once it is parked
         self.focus_over_mat = False
         self._park_and_focus(time.monotonic(), since='the look')
+
+    def _pick(self, recognition):
+        """The card of the look to take, or None: none read, or one it could not read, which might be the best of them
+        (DESIGN 7: ask rather than pick blind). The pool is empty and the pack and pick numbers are 1 until the draft
+        state tracks them (PLAN 3.1); the static engine reads only the pool."""
+        if not recognition.cards or recognition.unread:
+            return None
+        chosen = self.library['pick_engine'].pick(pack=[card.oracle_id for card in recognition.cards], pool=[],
+                                                  pack_number=1, pick_number=1)
+        return next(card for card in recognition.cards if card.oracle_id == chosen)
 
     def _mat_whole(self, location, image_shape) -> bool:
         """Whether the mat's printed field, where the cards go, lies whole in the frame. Not the parking's own test,
@@ -450,20 +475,24 @@ class DraftService:
         with self._lock:
             return self._wanted
 
-    def _publish_frame(self, image, location, cards=(), unread=()) -> None:
+    def _publish_frame(self, image, location, cards=(), unread=(), pick=None) -> None:
         """A still for the panel: the mat seen from above, frame_width across the sheet, with the cards outlined,
-        green those read and red those not. The capture as it is, shrunk, when the mat was not found: what the camera
-        sees is what is worth seeing then."""
+        green those read, red those not, and the pick (one of cards) thick in its own colour. The capture as it is,
+        shrunk, when the mat was not found: what the camera sees is what is worth seeing then."""
         if location is not None and location.found:
             geometry = self.library['geometry']
             small, px_per_mm = top_down(image, location.homography, width_mm=geometry.width_mm,
                                         height_mm=geometry.height_mm, width=self.frame_width)
-            thickness = max(2, round(small.shape[1] / 400))  # thin: the pick gets the thick one (DESIGN 7)
-            for group, colour in ((cards, _READ_COLOUR), (unread, _UNREAD_COLOUR)):
-                for card in group:
-                    corners = numpy.asarray(card.corners_mm(), dtype=numpy.float64) * px_per_mm
-                    cv2.polylines(small, [corners.round().astype('int32')], isClosed=True, color=colour,
-                                  thickness=thickness, lineType=cv2.LINE_AA)
+            thin = max(2, round(small.shape[1] / 400))
+            # the pick's outline is found at a glance across the table, the others are only checked from close by
+            outlines = [(card, _READ_COLOUR, thin) for card in cards if card is not pick]
+            outlines += [(card, _UNREAD_COLOUR, thin) for card in unread]
+            if pick is not None:
+                outlines.append((pick, _PICK_COLOUR, 3 * thin))
+            for card, colour, thickness in outlines:
+                corners = numpy.asarray(card.corners_mm(), dtype=numpy.float64) * px_per_mm
+                cv2.polylines(small, [corners.round().astype('int32')], isClosed=True, color=colour,
+                              thickness=thickness, lineType=cv2.LINE_AA)
         else:
             height, width = image.shape[:2]
             scale = min(1.0, self.frame_width / width)
@@ -505,6 +534,7 @@ class DraftService:
         from mtg_cube_draft.runtime.hash_database import HashDatabase
         from mtg_cube_draft.runtime.mat_geometry import MatGeometry
         from mtg_cube_draft.runtime.parking import ParkingGuide
+        from mtg_cube_draft.runtime.pick_engine import PickOrder
 
         database_path = paths.from_root(self.database)
         if not database_path.is_file():
@@ -514,4 +544,4 @@ class DraftService:
         sweep = focus_sweep.FocusSweep.from_parameters(focus_sweep.load_parameters())
         return {'recogniser': recogniser, 'geometry': geometry, 'focus_sweep': sweep,
                 'mat_region': focus_sweep.mat_region, 'centre_region': focus_sweep.centre_region,
-                'parking': ParkingGuide.from_config(geometry)}
+                'parking': ParkingGuide.from_config(geometry), 'pick_engine': PickOrder.from_config()}
