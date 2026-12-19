@@ -35,8 +35,14 @@ beside it (state, LOOK, the names) is the panel's own, drawn from the status.
 A look that reads the whole mat also picks a card (mtg_cube_draft PLAN 2.5, DESIGN 7 and 8): the library's pick
 engine chooses, the picture outlines the pick thick in its own colour (robot_link panel.PICK_COLOUR), and the
 status names it for the strip. No pick while a card could not be read: it might be the one to take, and DESIGN 7
-has the robot ask rather than pick blind; the red outline shows which, and the strip says so. Until the draft state
-tracks the pool (PLAN 3.1) every pick is made with nothing drafted, so by rating alone.
+has the robot ask rather than pick blind; the red outline shows which, and the strip says so.
+
+The draft itself is the library's draft state (mtg_cube_draft PLAN 3.1, runtime/draft_state.py): every look that sees
+the whole mat is placed in the draft by its number of cards, read or not. The same number as the last pack is that
+pack again, picked again; fewer is the next pick, and the last pack's pick joins the pool; more is a new pack. The
+pick engine weighs the pack against that pool, and the panel shows the pack and pick numbers. A new draft starts
+each time the sub-mode is entered (Marco, 2026-12-20), since the state is loaded with the rest of the library, until
+PLAN 3.5 keeps it on disk.
 
 The pick is also said out loud (mtg_cube_draft PLAN 2.4, DESIGN 7), with the clip recorded ahead for its card on the
 PC and copied to the submodule's data/voice/cards (docs/jetson_setup.md): queued for the speaker on the RDK X3 like
@@ -426,7 +432,10 @@ class DraftService:
                 recognition = self.recogniser.recognise(image)
         seconds = round(time.monotonic() - started, 1)
         whole = self._mat_whole(recognition.location, image_shape=image.shape)
-        pick = self._pick(recognition) if whole else None
+        position = self._place(recognition) if whole else None
+        pick = self._pick(recognition, position) if whole else None
+        if position is not None:
+            self.library['draft_state'].choose(pick.oracle_id if pick is not None else None)
         look = {
             'mat_found': bool(recognition.location.found),
             'mat_whole': whole,
@@ -434,6 +443,8 @@ class DraftService:
             'unreadable': len(recognition.unread),
             'seconds': seconds,
             'pick': pick.name if pick is not None else None,
+            'pack_number': position.pack_number if position is not None else None,
+            'pick_number': position.pick_number if position is not None else None,
         }
         self._publish_frame(image, location=recognition.location, cards=recognition.cards, unread=recognition.unread,
                             pick=pick)
@@ -449,11 +460,14 @@ class DraftService:
             self._look_count += 1
         if self.verbose >= 1:
             lost = '' if look['mat_found'] else ', mat not found'
+            placed = '' if position is None else (
+                f', pack {position.pack_number} pick {position.pick_number}{" again" if position.again else ""}, '
+                f'{len(position.pool)} drafted')
             spoken = 'said' if said else 'not said'
             chosen = f', pick: {pick.name} ({spoken})' if pick is not None else ''
             chosen = f', no pick ({spoken})' if refused else chosen
             print(f'Drafting: look {self._look_count}: {len(look["cards"])} cards, {look["unreadable"]} unreadable, '
-                  f'{look["seconds"]} s{lost}{chosen}')
+                  f'{look["seconds"]} s{lost}{placed}{chosen}')
         if whole:
             self._set_state(panel.DRAFT_READY)
             return
@@ -463,14 +477,26 @@ class DraftService:
         self.focus_over_mat = False
         self._park_and_focus(time.monotonic(), since='the look')
 
-    def _pick(self, recognition):
+    def _place(self, recognition):
+        """Where the look's pack falls in the draft (the library's draft_state.Position), None when there is nothing to
+        place: no card on the mat, or no draft state. Counted read or not: an unreadable card is still in the pack."""
+        draft = self.library.get('draft_state')
+        count = len(recognition.cards) + len(recognition.unread)
+        if draft is None or count == 0:
+            return None
+        return draft.see(count)
+
+    def _pick(self, recognition, position):
         """The card of the look to take, or None: none read, or one it could not read, which might be the best of them
-        (DESIGN 7: ask rather than pick blind). The pool is empty and the pack and pick numbers are 1 until the draft
-        state tracks them (PLAN 3.1); the static engine reads only the pool."""
+        (DESIGN 7: ask rather than pick blind). Weighed against the cards drafted before this pack, at its pack and
+        pick number (position); with no position, as the first pick of a draft."""
         if not recognition.cards or recognition.unread:
             return None
-        chosen = self.library['pick_engine'].pick(pack=[card.oracle_id for card in recognition.cards], pool=[],
-                                                  pack_number=1, pick_number=1)
+        pool, pack_number, pick_number = [], 1, 1
+        if position is not None:
+            pool, pack_number, pick_number = list(position.pool), position.pack_number, position.pick_number
+        chosen = self.library['pick_engine'].pick(pack=[card.oracle_id for card in recognition.cards], pool=pool,
+                                                  pack_number=pack_number, pick_number=pick_number)
         return next(card for card in recognition.cards if card.oracle_id == chosen)
 
     def _say(self, what: str, clip) -> bool:
@@ -565,12 +591,13 @@ class DraftService:
 
     def _load_library(self) -> dict:
         """The mtg_cube_draft objects a draft needs, loaded again at every start so that a database copied in
-        since (after a rebuild on the PC) is the one used."""
+        since (after a rebuild on the PC) is the one used, and so that each entering starts an empty draft."""
         if LIBRARY_FOLDER not in sys.path:
             sys.path.insert(0, LIBRARY_FOLDER)
         from mtg_cube_draft import paths
         from mtg_cube_draft.runtime import focus_sweep
         from mtg_cube_draft.runtime.card_clips import CardClips
+        from mtg_cube_draft.runtime.draft_state import DraftState
         from mtg_cube_draft.runtime.card_recogniser import CardRecogniser
         from mtg_cube_draft.runtime.hash_database import HashDatabase
         from mtg_cube_draft.runtime.mat_geometry import MatGeometry
@@ -586,4 +613,6 @@ class DraftService:
         return {'recogniser': recogniser, 'geometry': geometry, 'focus_sweep': sweep,
                 'mat_region': focus_sweep.mat_region, 'centre_region': focus_sweep.centre_region,
                 'parking': ParkingGuide.from_config(geometry), 'pick_engine': PickOrder.from_config(),
-                'card_clips': CardClips.from_config(sample_rate=endpoints.SPEAKER_SAMPLE_RATE)}
+                'card_clips': CardClips.from_config(sample_rate=endpoints.SPEAKER_SAMPLE_RATE),
+                # a new, empty draft at every entering (Marco, 2026-12-20)
+                'draft_state': DraftState.from_config()}

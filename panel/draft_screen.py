@@ -109,6 +109,17 @@ def pick(draft):
     return None
 
 
+def position(draft):
+    """'Pack 1 · pick 3' for the pack on the mat (mtg_cube_draft PLAN 3.1), None when there is none to tell. Only while
+    ready, as the pick: once another look is asked for, the pack on the mat may be the next one."""
+    if not isinstance(draft, dict) or draft.get('state') != panel.DRAFT_READY:
+        return None
+    look = draft.get('last_look')
+    if not isinstance(look, dict) or not look.get('pack_number') or not look.get('pick_number'):
+        return None
+    return f'Pack {look["pack_number"]} · pick {look["pick_number"]}'
+
+
 def wrap_in_largest(choices, text: str, max_width: int) -> tuple:
     """(font, lines): text wrapped in the first of choices, (font, most lines) largest first, that holds it whole;
     else in the last, cut where it must be. A card's name can run to "Fable of the Mirror-Breaker // Reflection of

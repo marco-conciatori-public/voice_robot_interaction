@@ -758,6 +758,7 @@ class PanelApp:
             command_link=robot.get('jetson_command_link'))
         line, names = draft_screen.summary(draft)
         pick = draft_screen.pick(draft)
+        position = draft_screen.position(draft)
         frame = self.draft_frames.latest()
         if frame is None:
             self.draft_surface, self.draft_frame_time = None, None
@@ -767,7 +768,7 @@ class PanelApp:
         self.flash = {key: until for key, until in self.flash.items() if until > now}
         if self.popup is not None and now > self.popup[2]:
             self.popup = None
-        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick,
+        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick, position,
                self.pressed_key, tuple(sorted(self.flash)), self.popup, self.screen_state())
         if key == self.drawn_key:
             return
@@ -795,6 +796,10 @@ class PanelApp:
                                   action=lambda: self.send(self.app_link, panel.CMD_DRAFT_LOOK))]
         self.draw_buttons()
         y = look.bottom + mm(4)
+        if position is not None:
+            # the pick below belongs to this pack: the table checks the robot is where the draft is
+            ui.draw_text(surface, self.font, position, ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
+            y += self.font.get_linesize() + mm(1)
         picked = None
         if pick is not None:
             text, colour, large = pick

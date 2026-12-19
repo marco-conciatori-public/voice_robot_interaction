@@ -11,6 +11,7 @@ socket faked (CLAUDE.md, Tests).
 """
 
 import os
+import sys
 import types
 from pathlib import Path
 
@@ -220,6 +221,7 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
     recogniser = recogniser if recogniser is not None else FakeRecogniser()
     parking = parking if parking is not None else FakeParking()
     clips = clips if clips is not None else FakeClips()
+    drafts = []  # the draft state of each entering, the real one: its rules are what the service's looks follow
     sweep = FakeSweep()
     said = []
 
@@ -229,15 +231,24 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
         return {'recogniser': recogniser, 'geometry': SHEET, 'focus_sweep': sweep,
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
                 'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking, 'pick_engine': pick_engine,
-                'card_clips': clips}
+                'card_clips': clips, 'draft_state': new_draft(drafts)}
 
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
                            camera_factory=lambda parameters: camera, library_loader=loader,
                            play_audio=said.append if speaker else None, verbose=0,
                            focus_memory=MEMORY['path'], parking_hold_seconds=hold, parking_steady_seconds=steady)
     service.fakes = types.SimpleNamespace(camera=camera, recogniser=recogniser, sweep=sweep, parking=parking,
-                                          pick_engine=pick_engine, clips=clips, said=said)
+                                          pick_engine=pick_engine, clips=clips, said=said, drafts=drafts)
     return service
+
+
+def new_draft(drafts):
+    """mtg_cube_draft's DraftState, from the submodule, as _load_library makes one at every entering."""
+    if draft_service.LIBRARY_FOLDER not in sys.path:
+        sys.path.insert(0, draft_service.LIBRARY_FOLDER)
+    from mtg_cube_draft.runtime.draft_state import DraftState
+    drafts.append(DraftState(pack_size=15))
+    return drafts[-1]
 
 
 def run_queued(service):
@@ -760,9 +771,10 @@ def test_a_look_that_reads_every_card_picks_one():
     look = look_once(service)
     assert look['pick'] == 'Black Lotus' and look['mat_whole']
     assert service.snapshot()['state'] == panel.DRAFT_READY
-    # nothing drafted yet, and no pack or pick count, until the draft state tracks them (mtg_cube_draft PLAN 3.1)
+    # two cards of a fifteen card pack: the first pack's fourteenth pick, with nothing drafted yet
+    assert (look['pack_number'], look['pick_number']) == (1, 14)
     assert service.fakes.pick_engine.calls == [
-        {'pack': ['oracle Sol Ring', 'oracle Black Lotus'], 'pool': [], 'pack_number': 1, 'pick_number': 1}]
+        {'pack': ['oracle Sol Ring', 'oracle Black Lotus'], 'pool': [], 'pack_number': 1, 'pick_number': 14}]
 
 
 def test_no_pick_while_a_card_could_not_be_read():
@@ -869,3 +881,79 @@ def test_the_pick_is_outlined_thick_in_its_own_colour():
     blue, green, red = pixel(10.0 * px_per_mm)  # Sol Ring, read and not picked: thin and green
     assert green > red + 60 and green > blue + 60
     assert abs(int(pixel(10.0 * px_per_mm + 2 * thin)[1]) - 90) < 25  # past its thin line: the photo
+
+
+# ---------------------------------------------------------------------------------------------- the draft
+
+
+def look_again(service, cards=None, unread=None):
+    """Another look, at the cards now on the mat (the recogniser's names), from READY."""
+    if cards is not None:
+        service.fakes.recogniser.card_names = list(cards)
+    if unread is not None:
+        service.fakes.recogniser.unread_count = unread
+    service.draft_look()
+    run_queued(service)
+    return service.snapshot()['last_look']
+
+
+def test_the_pick_joins_the_pool_when_the_next_pack_is_looked_at():
+    """mtg_cube_draft PLAN 3.1: the pick engine weighs each pack against what the robot has drafted."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet'), unread=0))
+    look_once(service)
+    look = look_again(service, cards=('Sol Ring', 'Mox Jet'))
+    assert (look['pack_number'], look['pick_number']) == (1, 14)
+    assert service.fakes.pick_engine.calls[-1]['pool'] == ['oracle Black Lotus']
+    assert service.fakes.drafts[-1].drafted == ['oracle Black Lotus', 'oracle Sol Ring']
+
+
+def test_the_same_pack_looked_at_again_is_not_picked_twice():
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    first = look_once(service)
+    again = look_again(service)
+    assert (first['pick_number'], again['pick_number']) == (14, 14)
+    assert [call['pool'] for call in service.fakes.pick_engine.calls] == [[], []]
+    assert service.fakes.drafts[-1].drafted == ['oracle Black Lotus']
+
+
+def test_an_unreadable_card_counts_in_the_pack_and_the_pick_comes_once_it_is_read():
+    """Fixed and looked at again, it is the same pack: the pick it then makes is the pack's only one."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring',), unread=1))
+    refused = look_once(service)
+    assert refused['pick'] is None and refused['pick_number'] == 14
+    fixed = look_again(service, cards=('Sol Ring', 'Black Lotus'), unread=0)
+    assert fixed['pick'] == 'Black Lotus' and fixed['pick_number'] == 14
+    assert service.fakes.drafts[-1].drafted == ['oracle Black Lotus']
+
+
+def test_a_look_that_cannot_see_the_whole_mat_is_not_placed_in_the_draft():
+    """Cards past the frame's edge are not counted at all: placed, they would read as the next pick."""
+    service = make_service(recogniser=FakeRecogniser(unread=0), parking=FakeParking(rooms=[-0.02]))
+    look = look_once(service)
+    assert look['pack_number'] is None and look['pick_number'] is None
+    assert service.fakes.drafts[-1].count is None
+
+
+def test_entering_again_starts_an_empty_draft():
+    """Marco, 2026-12-20: a new draft at every entering, until PLAN 3.5 keeps one on disk."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    look_once(service)
+    service.set_draft_mode(active=False)
+    run_queued(service)
+    service.fakes.recogniser.card_names = ['Sol Ring']
+    look = look_once(service)
+    assert (look['pack_number'], look['pick_number']) == (1, 15)
+    assert service.fakes.pick_engine.calls[-1]['pool'] == []
+    assert len(service.fakes.drafts) == 2
+
+
+def test_the_log_says_where_the_look_falls_in_the_draft(capsys):
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    service.verbose = 1
+    look_once(service)
+    look_again(service)
+    look_again(service, cards=('Sol Ring',))
+    out = capsys.readouterr().out
+    assert 'pack 1 pick 14, 0 drafted, pick: Black Lotus' in out
+    assert 'pack 1 pick 14 again, 0 drafted' in out
+    assert 'pack 1 pick 15, 1 drafted, pick: Sol Ring' in out

@@ -26,7 +26,8 @@ LONGEST_ADVICE = 'Move the robot back about 14 cm, or the mat away'
 PARKING = {'state': panel.DRAFT_PARKING, 'error': None, 'look_count': 0, 'last_look': None,
            'parking': {'ok': False, 'move': 'back', 'instruction': LONGEST_ADVICE}}
 PICKED = dict(READY, last_look={'mat_found': True, 'mat_whole': True, 'cards': ['Sol Ring', 'Brazen Borrower'],
-                                'unreadable': 0, 'seconds': 4.2, 'pick': 'Brazen Borrower'})
+                                'unreadable': 0, 'seconds': 4.2, 'pick': 'Brazen Borrower', 'pack_number': 3,
+                                'pick_number': 14})
 REFUSED = dict(READY, last_look={'mat_found': True, 'mat_whole': True, 'cards': ['Sol Ring'], 'unreadable': 2,
                                  'seconds': 4.2, 'pick': None})
 
@@ -258,6 +259,14 @@ def test_nothing_is_said_about_a_pick_when_there_is_none_to_tell(draft):
     assert draft_screen.pick(draft) is None
 
 
+def test_the_pack_and_pick_numbers_are_told_while_ready():
+    assert draft_screen.position(PICKED) == 'Pack 3 · pick 14'
+    assert draft_screen.position(dict(PICKED, state=panel.DRAFT_LOOKING)) is None  # the next pack, maybe
+    assert draft_screen.position(dict(PICKED, last_look=dict(PICKED['last_look'], pack_number=None))) is None
+    assert draft_screen.position(READY) is None  # a look from before the draft state
+    assert draft_screen.position(None) is None
+
+
 def test_a_name_goes_as_large_as_the_strip_holds_it_whole():
     pygame.font.init()
     big, normal = pygame.font.Font(None, mm(6.0)), pygame.font.Font(None, mm(3.2))
@@ -294,6 +303,7 @@ def test_the_strip_shows_the_pick_and_marks_it_in_the_list():
     # the name, wrapped, then the same name in the list of what was read
     assert ' '.join(picked[:-1]) == 'Brazen Borrower' and picked[-1] == 'Brazen Borrower'
     assert ('Sol Ring', tuple(ui.FACE_TEXT)) in drawn
+    assert ('Pack 3 · pick 14', tuple(ui.FACE_TEXT)) in drawn
 
 
 def test_the_screen_is_drawn_again_when_the_pick_changes():
