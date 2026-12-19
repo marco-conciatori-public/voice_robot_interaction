@@ -55,11 +55,16 @@ class FakeCamera:
         self.closed = True
 
 
+SHEET = types.SimpleNamespace(width_mm=420.0, height_mm=297.0)  # the A3 mat, as MatGeometry gives it
+
+
 class FakeLocation:
     """The mat filling the frame, 4 px per mm, its corner at (100, 100)."""
 
     def __init__(self, found=True):
         self.found = found
+        # image pixels to mat millimetres, the inverse of mat_to_image
+        self.homography = numpy.array([[0.25, 0.0, -25.0], [0.0, 0.25, -25.0], [0.0, 0.0, 1.0]]) if found else None
 
     def mat_to_image(self, points):
         return numpy.asarray(points, dtype=numpy.float64) * 4.0 + 100.0
@@ -176,7 +181,7 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
     def loader():
         if load_error is not None:
             raise load_error
-        return {'recogniser': recogniser, 'geometry': None, 'focus_sweep': sweep,
+        return {'recogniser': recogniser, 'geometry': SHEET, 'focus_sweep': sweep,
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
                 'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking}
 
@@ -282,20 +287,23 @@ def test_the_cards_are_listed_as_the_picture_shows_them_rows_from_the_top_each_f
     assert draft_service.reading_order(types.SimpleNamespace(location=FakeLocation(), cards=[])) == []
 
 
-def test_the_look_frame_outlines_read_cards_in_green_and_unread_ones_in_red():
+def decoded(frame):
+    return cv2.imdecode(numpy.frombuffer(frame['image'], numpy.uint8), cv2.IMREAD_COLOR)
+
+
+def test_the_look_frame_is_the_mat_from_above_with_read_cards_in_green_and_unread_ones_in_red():
     service = make_service()
     service.set_draft_mode(active=True)
     run_queued(service)
     service.draft_look()
     run_queued(service)
 
-    image = cv2.imdecode(numpy.frombuffer(service.frame()['image'], numpy.uint8), cv2.IMREAD_COLOR)
-    assert image.shape[1] == service.frame_width
-    scale = service.frame_width / WIDTH
+    image = decoded(service.frame())
+    px_per_mm = service.frame_width / SHEET.width_mm
+    assert image.shape[:2] == (round(SHEET.height_mm * px_per_mm), service.frame_width)  # the sheet's proportions
 
     def pixel(x_mm, y_mm):
-        x, y = (numpy.array([x_mm, y_mm]) * 4.0 + 100.0) * scale
-        return image[round(y), round(x)].astype(int)
+        return image[round(y_mm * px_per_mm), round(x_mm * px_per_mm)].astype(int)
 
     blue, green, red = pixel(10.0, 64.0)  # the left edge of Sol Ring
     assert green > red + 60 and green > blue + 60
@@ -643,3 +651,41 @@ def test_leaving_during_the_parking_after_a_look_never_shows_ready():
     service.draft_look()
     run_queued(service)
     assert service.snapshot() is None and service.fakes.camera.closed
+
+
+# ---------------------------------------------------------------------------------------------- the mat from above
+
+
+def test_the_ready_still_is_the_mat_from_above():
+    service = make_service()
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    image = decoded(service.frame())
+    assert image.shape[:2] == (724, 1024)  # 1024 across the A3 sheet
+
+
+def test_a_look_without_the_mat_shows_the_capture_as_it_is():
+    """No homography to warp with, and what the camera sees is what is worth seeing then."""
+    service = make_service(recogniser=FakeRecogniser(found=[True, False]))
+    service.remember_focus(270)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    frames = []
+    service.fakes.parking.on_check = lambda number: frames.append(service.frame())
+    service.draft_look()
+    run_queued(service)
+    image = decoded(frames[0])  # the look's, before the parking it brought back replaced it
+    assert image.shape[:2] == (round(HEIGHT * 1024 / WIDTH), 1024)  # 4:3, the capture
+
+
+def test_the_top_down_view_puts_the_mat_millimetres_where_its_scale_says():
+    image = numpy.zeros((HEIGHT, WIDTH, 3), numpy.uint8)
+    location = FakeLocation()
+    # a white square on the mat from (200, 100) to (220, 120) mm, drawn where the camera sees it
+    (x0, y0), (x1, y1) = location.mat_to_image([[200.0, 100.0], [220.0, 120.0]]).round().astype(int)
+    image[y0:y1, x0:x1] = 255
+    picture, px_per_mm = draft_service.top_down(image, location.homography, width_mm=420.0, height_mm=297.0,
+                                                width=840)
+    assert px_per_mm == 2.0 and picture.shape[:2] == (594, 840)
+    assert picture[220, 420].min() > 240  # the square's middle, (210, 110) mm
+    assert picture[190, 420].max() < 15 and picture[220, 380].max() < 15  # 15 and 20 mm off it: the dark mat

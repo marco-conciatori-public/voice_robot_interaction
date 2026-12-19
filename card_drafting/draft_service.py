@@ -28,7 +28,9 @@ is still not found after it, the first look that finds it sweeps again over it b
 
 What happens shows on the touch panel, which runs on this machine: the 'draft' key of the app status (snapshot,
 layout in robot_link/panel.py) and the frames of the panel's frame server (frame): the live view while parking, with
-the mat's field outlined, then each capture with the cards it read outlined in green and the ones it could not in red.
+the mat's field outlined, then stills of the mat seen from above (mtg_cube_draft PLAN 1.6, DESIGN 7), warped with the
+recogniser's own homography, with the cards it read outlined in green and the ones it could not in red. The strip
+beside it (state, LOOK, the names) is the panel's own, drawn from the status.
 """
 
 import os
@@ -64,13 +66,13 @@ _TARGET_COLOUR = (235, 235, 235)
 def reading_order(recognition) -> list:
     """
     The cards read, as the panel's picture shows them: rows from the top, each from the left. A list in that order can
-    be matched to the picture at a glance, which an alphabetical one could not (Marco, at the robot). Rows are told
-    apart in the picture, cards less than half a card's height apart in it sharing one, so a mat seen a little askew
-    still gives clean rows.
+    be matched to the picture at a glance, which an alphabetical one could not (Marco, at the robot). The picture is
+    the mat seen from above, so the rows are the mat's own, in millimetres; cards less than half a card's height apart
+    share one, since cards laid by hand never sit on a perfect grid.
     """
     placed = []
     for card in recognition.cards:
-        corners = numpy.asarray(recognition.location.mat_to_image(card.corners_mm()), dtype=numpy.float64)
+        corners = numpy.asarray(card.corners_mm(), dtype=numpy.float64)
         centre = corners.mean(axis=0)
         placed.append((float(centre[1]), float(centre[0]), float(numpy.ptp(corners[:, 1])), card))
     if not placed:
@@ -84,6 +86,24 @@ def reading_order(recognition) -> list:
         else:
             rows.append([item])
     return [card for row in rows for _, _, _, card in sorted(row, key=lambda item: item[1])]
+
+
+def top_down(image, homography, width_mm: float, height_mm: float, width: int):
+    """
+    The mat seen from above (mtg_cube_draft DESIGN 7): image warped by homography, image pixels to mat millimetres, onto
+    width pixels across the whole sheet, at its proportions. Returns (the picture, its pixels per millimetre), the
+    scale that puts the mat's millimetres on it.
+
+    Warped at twice the size, then shrunk by averaging: a warp only samples, and the capture's near edge has about
+    twice the pixels per millimetre the panel shows, so warped straight to size the cards' fine print would alias.
+    """
+    px_per_mm = width / width_mm
+    height = round(height_mm * px_per_mm)
+    big = 2.0 * px_per_mm
+    to_picture = numpy.diag([big, big, 1.0]) @ numpy.asarray(homography, dtype=numpy.float64)
+    warped = cv2.warpPerspective(image, to_picture, (2 * width, 2 * height), flags=cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+    return cv2.resize(warped, (width, height), interpolation=cv2.INTER_AREA), px_per_mm
 
 
 class BeatingCamera:
@@ -251,7 +271,8 @@ class DraftService:
             print(f'Drafting: ready {time.monotonic() - started:.1f} s after {since}')
         if not self.wanted():
             return  # left while starting: the stop queued behind this closes it
-        self._publish_frame(self.camera.fresh_capture(), recognition=None)
+        # the location from before the sweep: the robot has not moved, and the focus barely changes the picture's scale
+        self._publish_frame(self.camera.fresh_capture(), location=location)
         self._set_state(panel.DRAFT_READY)
 
     def _park(self, started: float, since: str) -> bool:
@@ -389,7 +410,7 @@ class DraftService:
             'unreadable': len(recognition.unread),
             'seconds': round(time.monotonic() - started, 1),
         }
-        self._publish_frame(image, recognition=recognition)
+        self._publish_frame(image, location=recognition.location, cards=recognition.cards, unread=recognition.unread)
         with self._lock:
             self._last_look = look
             self._look_count += 1
@@ -429,18 +450,24 @@ class DraftService:
         with self._lock:
             return self._wanted
 
-    def _publish_frame(self, image, recognition) -> None:
-        """The capture, shrunk for the panel, with the cards outlined: green those read, red those not."""
-        height, width = image.shape[:2]
-        scale = min(1.0, self.frame_width / width)
-        small = cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
-        if recognition is not None and recognition.location.found:
-            thickness = max(2, round(small.shape[1] / 300))
-            for cards, colour in ((recognition.cards, _READ_COLOUR), (recognition.unread, _UNREAD_COLOUR)):
-                for card in cards:
-                    corners = recognition.location.mat_to_image(card.corners_mm()) * scale
+    def _publish_frame(self, image, location, cards=(), unread=()) -> None:
+        """A still for the panel: the mat seen from above, frame_width across the sheet, with the cards outlined,
+        green those read and red those not. The capture as it is, shrunk, when the mat was not found: what the camera
+        sees is what is worth seeing then."""
+        if location is not None and location.found:
+            geometry = self.library['geometry']
+            small, px_per_mm = top_down(image, location.homography, width_mm=geometry.width_mm,
+                                        height_mm=geometry.height_mm, width=self.frame_width)
+            thickness = max(2, round(small.shape[1] / 400))  # thin: the pick gets the thick one (DESIGN 7)
+            for group, colour in ((cards, _READ_COLOUR), (unread, _UNREAD_COLOUR)):
+                for card in group:
+                    corners = numpy.asarray(card.corners_mm(), dtype=numpy.float64) * px_per_mm
                     cv2.polylines(small, [corners.round().astype('int32')], isClosed=True, color=colour,
                                   thickness=thickness, lineType=cv2.LINE_AA)
+        else:
+            height, width = image.shape[:2]
+            scale = min(1.0, self.frame_width / width)
+            small = cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
         ok, encoded = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, int(self.frame_quality)])
         if not ok:
             return

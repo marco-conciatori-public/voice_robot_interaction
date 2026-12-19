@@ -9,7 +9,7 @@ again after its idle time (usb_camera.yaml), as for the other users of the camer
 
 While the robot is drafting cards the camera is the drafting's, and the frames are its instead
 (card_drafting/draft_service.py): the camera live while it guides the parking, a few frames a second, then a
-still after the focus is set and after every look.
+still of the mat seen from above after the focus is set and after every look.
 """
 
 import time

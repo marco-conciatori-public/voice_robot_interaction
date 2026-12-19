@@ -3,11 +3,12 @@ The touch panel's drafting screen (mtg_cube_draft, docs/DESIGN.md section 7), sh
 while the robot is in the autonomous mode's drafting sub-mode (panel_app.py draws it).
 
 The mat on one side, as the Jetson's drafting sends it (its frames: the camera live while it guides the parking, then
-the capture with the cards read outlined in green and those it could not read in red), and a strip on the other: the
-drafting's state (while parking, the one thing to do about it), the Look button ("look and choose", sent to the RDK
-X3, which forwards it to the Jetson), and what the last look read. In landscape the mat
-takes the screen's height at the A3 sheet's proportions and the strip the rest, about a fifth; in portrait the mat
-is on top.
+the mat seen from above, warped to the A3 sheet's proportions, with the cards read outlined in green and those it
+could not read in red), and a strip on the other, drawn here from the status: the drafting's state (while parking,
+the one thing to do about it), the Look button ("look and choose", sent to the RDK X3, which forwards it to the
+Jetson), and what the last look read, in the picture's reading order; the pick's name joins it in phase 2. In
+landscape the mat takes the screen's height at the sheet's proportions, so the picture fills it, and the strip the
+rest, about a fifth; in portrait the mat is on top.
 
 Only layout and words here, so they are tested without drawing.
 """
