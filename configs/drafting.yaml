@@ -13,7 +13,8 @@ camera:
   frame_rate: 30
   # frames thrown away before a look: the driver keeps a few queued, older than the moment the look was asked
   flush_frames: 5
-  # seconds of reading after opening: auto exposure and white balance need it
+  # seconds of reading after opening with the camera's own autofocus, before any focus was kept (focus_memory),
+  # for it to settle; opened at the kept focus the camera is read at once (draft_camera.py, open)
   settle_seconds: 2.0
   # null lets OpenCV choose; CAP_V4L2 if the camera ignores the settings (see capture_mat_photos.yaml)
   capture_backend: null
