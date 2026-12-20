@@ -41,8 +41,8 @@ The draft itself is the library's draft state (mtg_cube_draft PLAN 3.1, runtime/
 the whole mat is placed in the draft by its number of cards, read or not. The same number as the last pack is that
 pack again, picked again; fewer is the next pick, and the last pack's pick joins the pool; more is a new pack. The
 pick engine weighs the pack against that pool, and the panel shows the pack and pick numbers. A new draft starts
-each time the sub-mode is entered (Marco, 2026-12-20), since the state is loaded with the rest of the library, until
-PLAN 3.5 keeps it on disk.
+each time the sub-mode is entered (Marco, 2026-12-20), until PLAN 3.5 keeps it on disk, and when the panel's NEW
+DRAFT is tapped twice (PLAN 3.2, robot_link drafting.CMD_DRAFT_NEW through the RDK X3).
 
 The pick is also said out loud (mtg_cube_draft PLAN 2.4, DESIGN 7), with the clip recorded ahead for its card on the
 PC and copied to the submodule's data/voice/cards (docs/jetson_setup.md): queued for the speaker on the RDK X3 like
@@ -74,6 +74,7 @@ LIBRARY_FOLDER = gc.PROJECT_FOLDER_PATH + 'mtg_cube_draft'
 _START = 'start'
 _STOP = 'stop'
 _LOOK = 'look'
+_NEW = 'new draft'
 
 _READ_COLOUR = (60, 200, 60)  # BGR
 _UNREAD_COLOUR = (40, 40, 230)
@@ -178,6 +179,7 @@ class DraftService:
         self.camera = None
         self.library = None
         self.recogniser = None
+        self.draft = None  # the library's DraftState: new at every entering, and at every new draft asked for
         self.focus = None
         self.focus_over_mat = False
 
@@ -207,6 +209,14 @@ class DraftService:
                 return
             self._look_pending = True
         self._requests.put(_LOOK)
+
+    def new_draft(self) -> None:
+        """robot_link.drafting.CMD_DRAFT_NEW: an empty draft from the next look on (mtg_cube_draft PLAN 3.2). Queued
+        like a look, so it never falls between a look's counting of the pack and its pick."""
+        with self._lock:
+            if not self._wanted:
+                return
+        self._requests.put(_NEW)
 
     # ------------------------------------------------------------------ what the panel reads
 
@@ -250,6 +260,8 @@ class DraftService:
                 self._stop()
             elif request == _LOOK:
                 self._look()
+            elif request == _NEW:
+                self._new_draft()
         except Exception as e:
             thread_health.report_exception(exception=e, message=f'Drafting: {request} failed')
             self._fail(f'{type(e).__name__}: {e}')
@@ -266,6 +278,7 @@ class DraftService:
                 print('Drafting: the app camera did not let the device go in time')
         self.library = self.library_loader()
         self.recogniser = self.library['recogniser']
+        self.draft = self.library['new_draft']()
         clips = self.library.get('card_clips')
         if clips is not None and self.verbose >= 1:
             print(f'Drafting: {len(clips)} card clips to say the picks with')
@@ -408,7 +421,7 @@ class DraftService:
         if self._reserved and self.usb_camera is not None:
             self.usb_camera.release()
         self._reserved = False
-        self.recogniser = self.library = None
+        self.recogniser = self.library = self.draft = None
         with self._lock:
             self._state, self._error, self._frame, self._look_pending = None, None, None, False
             self._parking = None
@@ -435,7 +448,7 @@ class DraftService:
         position = self._place(recognition) if whole else None
         pick = self._pick(recognition, position) if whole else None
         if position is not None:
-            self.library['draft_state'].choose(pick.oracle_id if pick is not None else None)
+            self.draft.choose(pick.oracle_id if pick is not None else None)
         look = {
             'mat_found': bool(recognition.location.found),
             'mat_whole': whole,
@@ -480,11 +493,10 @@ class DraftService:
     def _place(self, recognition):
         """Where the look's pack falls in the draft (the library's draft_state.Position), None when there is nothing to
         place: no card on the mat, or no draft state. Counted read or not: an unreadable card is still in the pack."""
-        draft = self.library.get('draft_state')
         count = len(recognition.cards) + len(recognition.unread)
-        if draft is None or count == 0:
+        if self.draft is None or count == 0:
             return None
-        return draft.see(count)
+        return self.draft.see(count)
 
     def _pick(self, recognition, position):
         """The card of the look to take, or None: none read, or one it could not read, which might be the best of them
@@ -516,6 +528,22 @@ class DraftService:
             return False
         self.play_audio(pcm)
         return True
+
+    def _new_draft(self) -> None:
+        """A new, empty draft (mtg_cube_draft PLAN 3.2): the next look is the first pick of pack 1. The last look goes
+        from the panel, and its pick with it, and the picture becomes the mat as it lies now, with nothing outlined."""
+        if self.draft is None:
+            return  # not up: entering starts a new draft anyway
+        drafted = len(self.draft.drafted)
+        self.draft = self.library['new_draft']()
+        with self._lock:
+            self._last_look = None
+            ready = self._state == panel.DRAFT_READY
+        if ready and self.camera is not None:
+            image = self.camera.fresh_capture()
+            self._publish_frame(image, location=self.recogniser.locate(image))
+        if self.verbose >= 1:
+            print(f'Drafting: a new draft, asked from the panel ({drafted} cards drafted in the last one)')
 
     def _mat_whole(self, location, image_shape) -> bool:
         """Whether the mat's printed field, where the cards go, lies whole in the frame. Not the parking's own test,
@@ -614,5 +642,5 @@ class DraftService:
                 'mat_region': focus_sweep.mat_region, 'centre_region': focus_sweep.centre_region,
                 'parking': ParkingGuide.from_config(geometry), 'pick_engine': PickOrder.from_config(),
                 'card_clips': CardClips.from_config(sample_rate=endpoints.SPEAKER_SAMPLE_RATE),
-                # a new, empty draft at every entering (Marco, 2026-12-20)
-                'draft_state': DraftState.from_config()}
+                # a new, empty draft at every entering (Marco, 2026-12-20) and at every new draft asked for
+                'new_draft': DraftState.from_config}

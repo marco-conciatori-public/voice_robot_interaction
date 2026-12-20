@@ -82,6 +82,7 @@ COMMAND_LABELS = {
     panel.CMD_TOGGLE_HOTSPOT: 'Hotspot',
     panel.CMD_TOGGLE_ROS2: 'ROS2',
     panel.CMD_DRAFT_LOOK: 'Look',
+    panel.CMD_DRAFT_NEW: 'New draft',
     panel.SUP_CMD_RESTART_MAIN_APP: 'Restart RDK X3 app',
     panel.SUP_CMD_GET_LOG: 'Log',
     panel.SUP_CMD_REBOOT: 'Reboot RDK X3',
@@ -311,6 +312,9 @@ class PanelApp:
                     continue  # the supervisor's MSG_POWER_OFF, just before this result, says it (handle_power_off)
                 if name == panel.SUP_CMD_REBOOT:
                     self.show_popup(f'{label}: started', ui.YELLOW)
+                elif name == panel.CMD_DRAFT_NEW:
+                    # the strip only empties, which is easy to miss: say it
+                    self.show_popup('New draft: the next look is pack 1, pick 1', ui.GREEN)
                 elif key is not None:
                     self.flash[key] = time.monotonic() + self.p['flash_duration']
 
@@ -759,6 +763,7 @@ class PanelApp:
         line, names = draft_screen.summary(draft)
         pick = draft_screen.pick(draft)
         position = draft_screen.position(draft)
+        new_label = self.arm_label(draft_screen.NEW_DRAFT_KEY, draft_screen.NEW_DRAFT_LABEL)
         frame = self.draft_frames.latest()
         if frame is None:
             self.draft_surface, self.draft_frame_time = None, None
@@ -768,7 +773,7 @@ class PanelApp:
         self.flash = {key: until for key, until in self.flash.items() if until > now}
         if self.popup is not None and now > self.popup[2]:
             self.popup = None
-        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick, position,
+        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick, position, new_label,
                self.pressed_key, tuple(sorted(self.flash)), self.popup, self.screen_state())
         if key == self.drawn_key:
             return
@@ -791,9 +796,21 @@ class PanelApp:
         for text in ui.wrap_text(self.font, state_text, strip.width, max_lines=4):
             ui.draw_text(surface, self.font, text, state_colour, (strip.left, y), max_width=strip.width)
             y += self.font.get_linesize()
-        look = pygame.Rect(strip.left, y + mm(2), strip.width, mm(16))
+        # LOOK the largest target on the screen still, but short enough to leave the pick and some names room
+        look = pygame.Rect(strip.left, y + mm(2), strip.width, mm(13))
+        # at the strip's foot, away from LOOK; it empties the robot's pool, so a second tap confirms it, as on the
+        # System page
+        new_draft = pygame.Rect(strip.left, strip.bottom - mm(8), strip.width, mm(8))
+
+        def ask_new_draft():
+            if self.confirmed(draft_screen.NEW_DRAFT_KEY):
+                self.send(self.app_link, panel.CMD_DRAFT_NEW)
+
+        armed = new_label != draft_screen.NEW_DRAFT_LABEL
         self.buttons = [ui.Button(draft_screen.LOOK_KEY, look, 'LOOK', colour=ui.BLUE, enabled=can_look,
-                                  action=lambda: self.send(self.app_link, panel.CMD_DRAFT_LOOK))]
+                                  action=lambda: self.send(self.app_link, panel.CMD_DRAFT_LOOK)),
+                        ui.Button(draft_screen.NEW_DRAFT_KEY, new_draft, new_label, enabled=can_look,
+                                  colour=ui.RED if armed else ui.PANEL, action=ask_new_draft)]
         self.draw_buttons()
         y = look.bottom + mm(4)
         if position is not None:
@@ -819,7 +836,7 @@ class PanelApp:
             y += mm(1)
         line_height = self.small_font.get_linesize()
         for index, name in enumerate(names):
-            if y + 2 * line_height > strip.bottom and index < len(names) - 1:
+            if y + 2 * line_height > new_draft.top - mm(1) and index < len(names) - 1:
                 ui.draw_text(surface, self.small_font, f'+ {len(names) - index} more', ui.FACE_DIM,
                              (strip.left, y), max_width=strip.width)
                 break

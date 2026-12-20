@@ -231,7 +231,7 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
         return {'recogniser': recogniser, 'geometry': SHEET, 'focus_sweep': sweep,
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
                 'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking, 'pick_engine': pick_engine,
-                'card_clips': clips, 'draft_state': new_draft(drafts)}
+                'card_clips': clips, 'new_draft': lambda: new_draft(drafts)}
 
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
                            camera_factory=lambda parameters: camera, library_loader=loader,
@@ -243,7 +243,8 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
 
 
 def new_draft(drafts):
-    """mtg_cube_draft's DraftState, from the submodule, as _load_library makes one at every entering."""
+    """mtg_cube_draft's DraftState, from the submodule, as the library's new_draft makes one at every entering and
+    every new draft asked for."""
     if draft_service.LIBRARY_FOLDER not in sys.path:
         sys.path.insert(0, draft_service.LIBRARY_FOLDER)
     from mtg_cube_draft.runtime.draft_state import DraftState
@@ -957,3 +958,41 @@ def test_the_log_says_where_the_look_falls_in_the_draft(capsys):
     assert 'pack 1 pick 14, 0 drafted, pick: Black Lotus' in out
     assert 'pack 1 pick 14 again, 0 drafted' in out
     assert 'pack 1 pick 15, 1 drafted, pick: Sol Ring' in out
+
+
+def test_a_new_draft_empties_the_pool_and_the_next_look_is_pack_1(capsys):
+    """mtg_cube_draft PLAN 3.2: the panel's NEW DRAFT, through the RDK X3."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet'), unread=0))
+    service.verbose = 1
+    look_once(service)
+    look_again(service, cards=('Sol Ring', 'Mox Jet'))
+    before = service.frame()
+
+    service.new_draft()
+    run_queued(service)
+
+    snapshot = service.snapshot()
+    assert snapshot['state'] == panel.DRAFT_READY and snapshot['last_look'] is None  # its pick gone from the panel
+    assert service.frame() is not before  # the mat as it lies now, nothing outlined
+    assert 'a new draft, asked from the panel (2 cards drafted in the last one)' in capsys.readouterr().out
+    look = look_again(service, cards=('Sol Ring',))
+    assert (look['pack_number'], look['pick_number']) == (1, 15)
+    assert service.fakes.pick_engine.calls[-1]['pool'] == []
+
+
+def test_a_new_draft_asked_after_a_look_comes_after_it():
+    """Queued like a look: it never falls between a look's counting of the pack and its pick."""
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    service.draft_look()
+    service.new_draft()
+    run_queued(service)
+    assert service.fakes.drafts[0].drafted == ['oracle Black Lotus']
+    assert service.fakes.drafts[1].count is None
+
+
+def test_a_new_draft_outside_the_drafting_does_nothing():
+    service = make_service()
+    service.new_draft()
+    assert service._requests.empty()

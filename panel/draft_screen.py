@@ -25,6 +25,8 @@ from panel import ui
 MAT_ASPECT = math.sqrt(2)
 
 LOOK_KEY = 'draft_look'
+NEW_DRAFT_KEY = 'draft_new'
+NEW_DRAFT_LABEL = 'NEW DRAFT'
 PICK_COLOUR = panel.PICK_COLOUR
 
 

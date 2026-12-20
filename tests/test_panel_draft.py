@@ -36,8 +36,8 @@ def mm(value):
     return round(value * 11.6)
 
 
-def drafting_app(mode=EYES, draft=READY, robot=DRAFTING):
-    app = make_app(90, mode=mode)
+def drafting_app(mode=EYES, draft=READY, robot=DRAFTING, rotation=90):
+    app = make_app(rotation, mode=mode)
     app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=robot))
     app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=draft))
     return app
@@ -106,7 +106,7 @@ def test_drafting_replaces_the_eyes_and_the_hud(mode):
     app.update_screen()
     app.draw()
     assert app.drawn_key[0] == 'draft'
-    assert set(buttons(app)) == {draft_screen.LOOK_KEY}
+    assert set(buttons(app)) == {draft_screen.LOOK_KEY, draft_screen.NEW_DRAFT_KEY}
     assert app.draft_frames._wanted.is_set() and not app.frames._wanted.is_set()
 
 
@@ -154,6 +154,33 @@ def test_the_drafting_frame_is_shown_whole_in_the_mat_area():
     app.draw()
     assert max(abs(a - b) for a, b in zip(app.surface.get_at(mat.center)[:3], (200, 30, 30))) < 5  # smoothscaled
     assert app.surface.get_at((mat.left + 2, mat.centery))[:3] == ui.FACE_BACKGROUND  # whole, not cropped
+
+
+def test_new_draft_asks_for_a_second_tap_then_asks_the_rdk_x3():
+    """It empties the robot's pool (mtg_cube_draft PLAN 3.2): confirmed as the System page's buttons are."""
+    app = drafting_app()
+    app.draw()
+    tap(app, buttons(app)[draft_screen.NEW_DRAFT_KEY].rect.center)
+    assert app.app_link.sent == []
+    app.draw()
+    armed = buttons(app)[draft_screen.NEW_DRAFT_KEY]
+    assert armed.label == 'Tap again' and armed.colour == ui.RED
+    tap(app, armed.rect.center)
+    assert app.app_link.sent == [(panel.CMD_DRAFT_NEW, None)]
+
+
+def test_new_draft_is_off_while_a_look_is_under_way():
+    app = drafting_app(draft=dict(READY, state=panel.DRAFT_LOOKING))
+    app.draw()
+    assert not buttons(app)[draft_screen.NEW_DRAFT_KEY].enabled
+
+
+def test_a_new_draft_done_says_so_since_the_strip_only_empties():
+    app = drafting_app()
+    app.pending[('main_app', 1)] = (panel.CMD_DRAFT_NEW, draft_screen.NEW_DRAFT_KEY)
+    app.app_link.pop_results = lambda: [{'id': 1, 'command': panel.CMD_DRAFT_NEW, 'ok': True}]
+    app.handle_results()
+    assert app.popup[0] == 'New draft: the next look is pack 1, pick 1'
 
 
 def test_look_while_parking_asks_the_rdk_x3_too():
@@ -297,13 +324,23 @@ def drawn_texts(app):
 
 
 def test_the_strip_shows_the_pick_and_marks_it_in_the_list():
-    drawn = drawn_texts(drafting_app(draft=PICKED))
+    """In portrait, where the strip has room for the list under a two-line name."""
+    drawn = drawn_texts(drafting_app(draft=PICKED, rotation=0))
     colour = tuple(panel.PICK_COLOUR)
     picked = [text for text, text_colour in drawn if text_colour == colour]
-    # the name, wrapped, then the same name in the list of what was read
+    # the name, wrapped or not, then the same name in the list of what was read
     assert ' '.join(picked[:-1]) == 'Brazen Borrower' and picked[-1] == 'Brazen Borrower'
     assert ('Sol Ring', tuple(ui.FACE_TEXT)) in drawn
     assert ('Pack 3 · pick 14', tuple(ui.FACE_TEXT)) in drawn
+
+
+def test_in_landscape_the_pick_and_its_pack_come_before_the_list():
+    """The strip is a fifth of the screen there: under a two-line name, NEW DRAFT leaves the list only its count."""
+    drawn = drawn_texts(drafting_app(draft=PICKED))
+    picked = [text for text, text_colour in drawn if text_colour == tuple(panel.PICK_COLOUR)]
+    assert ' '.join(picked) == 'Brazen Borrower'
+    assert ('Pack 3 · pick 14', tuple(ui.FACE_TEXT)) in drawn
+    assert ('+ 2 more', tuple(ui.FACE_DIM)) in drawn
 
 
 def test_the_screen_is_drawn_again_when_the_pick_changes():
