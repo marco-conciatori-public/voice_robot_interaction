@@ -83,6 +83,7 @@ COMMAND_LABELS = {
     panel.CMD_TOGGLE_ROS2: 'ROS2',
     panel.CMD_DRAFT_LOOK: 'Look',
     panel.CMD_DRAFT_NEW: 'New draft',
+    panel.CMD_DRAFT_UNDO: 'Undo',
     panel.CMD_DRAFT_MORE_PLAYERS: 'Players',
     panel.CMD_DRAFT_FEWER_PLAYERS: 'Players',
     panel.SUP_CMD_RESTART_MAIN_APP: 'Restart RDK X3 app',
@@ -768,6 +769,8 @@ class PanelApp:
         note = draft_screen.note(draft)
         players = draft_screen.players(draft)
         new_label = self.arm_label(draft_screen.NEW_DRAFT_KEY, draft_screen.NEW_DRAFT_LABEL)
+        undo_label = self.arm_label(draft_screen.UNDO_KEY, draft_screen.UNDO_LABEL)
+        undoable = draft_screen.undoable(draft)
         frame = self.draft_frames.latest()
         if frame is None:
             self.draft_surface, self.draft_frame_time = None, None
@@ -778,6 +781,7 @@ class PanelApp:
         if self.popup is not None and now > self.popup[2]:
             self.popup = None
         key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick, position, note, players, new_label,
+               undo_label, undoable,
                self.pressed_key, tuple(sorted(self.flash)), self.popup, self.screen_state())
         if key == self.drawn_key:
             return
@@ -802,19 +806,42 @@ class PanelApp:
             y += self.font.get_linesize()
         # LOOK the largest target on the screen still, but short enough to leave the pick and some names room
         look = pygame.Rect(strip.left, y + mm(2), strip.width, mm(13))
-        # at the strip's foot, away from LOOK; it empties the robot's pool, so a second tap confirms it, as on the
-        # System page
+        # at the strip's foot, away from LOOK: NEW DRAFT empties the robot's pool, and UNDO, once there is a look to
+        # take back (mtg_cube_draft PLAN 3.4), takes it back; each loses state, so a second tap confirms it, as on
+        # the System page. Side by side where both labels fit, armed or not (the portrait strip); stacked in the
+        # landscape one, NEW DRAFT the lower, furthest from LOOK. Before the first look there is no UNDO, and the
+        # players' - and + have its room.
         new_draft = pygame.Rect(strip.left, strip.bottom - mm(8), strip.width, mm(8))
+        undo = None
+        if undoable:
+            label_room = max(self.small_font.size(label)[0] for label in (draft_screen.NEW_DRAFT_LABEL, 'Tap again'))
+            half = (strip.width - mm(1)) // 2
+            if half >= label_room + 2 * mm(1.2):
+                undo = pygame.Rect(strip.left, new_draft.top, half, new_draft.height)
+                new_draft.width, new_draft.left = half, strip.right - half
+            else:
+                # a little lower than alone, for the pick's room above: 6 mm is still an easy target at the edge
+                new_draft = pygame.Rect(strip.left, strip.bottom - mm(6), strip.width, mm(6))
+                undo = pygame.Rect(strip.left, new_draft.top - mm(1) - mm(6), strip.width, mm(6))
+        foot = undo.top if undo is not None else new_draft.top  # the text above stops short of it
 
         def ask_new_draft():
             if self.confirmed(draft_screen.NEW_DRAFT_KEY):
                 self.send(self.app_link, panel.CMD_DRAFT_NEW)
 
+        def ask_undo():
+            if self.confirmed(draft_screen.UNDO_KEY):
+                self.send(self.app_link, panel.CMD_DRAFT_UNDO)
+
         armed = new_label != draft_screen.NEW_DRAFT_LABEL
+        undo_armed = undo_label != draft_screen.UNDO_LABEL
         self.buttons = [ui.Button(draft_screen.LOOK_KEY, look, 'LOOK', colour=ui.BLUE, enabled=can_look,
                                   action=lambda: self.send(self.app_link, panel.CMD_DRAFT_LOOK)),
                         ui.Button(draft_screen.NEW_DRAFT_KEY, new_draft, new_label, enabled=can_look,
                                   colour=ui.RED if armed else ui.PANEL, action=ask_new_draft)]
+        if undo is not None:
+            self.buttons.append(ui.Button(draft_screen.UNDO_KEY, undo, undo_label, enabled=can_look,
+                                          colour=ui.RED if undo_armed else ui.PANEL, action=ask_undo))
         y = look.bottom + mm(4)
         if players is not None:
             # until the first look: which pack is due back follows from it (mtg_cube_draft PLAN 3.3)
@@ -838,14 +865,31 @@ class PanelApp:
         picked = None
         if pick is not None:
             text, colour, large = pick
-            # the name as large as the strip holds it whole: the big font is about ten letters a line in landscape
-            choices = [(self.big_font, 3), (self.medium_font, 3), (self.font, 4)]
-            if not large:
-                # a doubt runs to a few sentences: as many lines as fit above NEW DRAFT and the note under it, in
-                # the small type if the usual one cannot hold it whole
-                noted = len(ui.wrap_text(self.small_font, note, strip.width)) if note else 0
-                room = new_draft.top - mm(1) - y - noted * self.small_font.get_linesize() - mm(1)
-                choices = [(font, max(1, room // font.get_linesize())) for font in (self.font, self.small_font)]
+            small = self.small_font.get_linesize()
+
+            def fitting(font, most, under):
+                """(font, lines of it that fit above the foot, at most most) with under lines of the note below."""
+                height = font.get_linesize()
+                room = foot - mm(1) - (y - small // 2)  # y is the middle of a small line where the text starts
+                if under:
+                    room -= height // 2 - small // 2 + mm(2) + under * small  # the gap after the text, as below
+                return font, min(most, room // height)
+
+            noted = len(ui.wrap_text(self.small_font, note, strip.width, max_lines=2)) if note else 0
+            # the name as large as the strip holds it whole, above the note (the big font is about ten letters a
+            # line in landscape; the small one for the longest names); a doubt runs to a few sentences, in the
+            # small type if the usual one cannot hold it whole, and before the note if both cannot: the notice
+            # said says what to do too
+            if large:
+                choices = [fitting(font, most, noted) for font, most in
+                           ((self.big_font, 3), (self.medium_font, 3), (self.font, 4), (self.small_font, 4))]
+            else:
+                choices = [fitting(font, 99, noted) for font in (self.font, self.small_font)]
+                if note and not draft_screen.holds_whole(choices, text, strip.width):
+                    note = None
+                    choices = [fitting(font, 99, 0) for font in (self.font, self.small_font)]
+            # a font with no line left out; none left, one line of the smallest, cut
+            choices = [choice for choice in choices if choice[1] >= 1] or [(self.small_font, 1)]
             font, lines = draft_screen.wrap_in_largest(choices, text, strip.width)
             y += font.get_linesize() // 2 - self.small_font.get_linesize() // 2  # draw_text's y is a line's middle
             for text_line in lines:
@@ -853,21 +897,21 @@ class PanelApp:
                 y += font.get_linesize()
             y += mm(2)
             picked = text if large else None
-        if note is not None:
+        if note is not None and y + self.small_font.get_linesize() // 2 <= foot - mm(1):
             for text in ui.wrap_text(self.small_font, note, strip.width, max_lines=2):
                 ui.draw_text(surface, self.small_font, text, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
                 y += self.small_font.get_linesize()
             y += mm(1)
-        if line and y + self.small_font.get_linesize() <= new_draft.top - mm(1):
+        if line and y + self.small_font.get_linesize() <= foot - mm(1):
             for text in draft_screen.wrap_parts(self.small_font, line.split(' · '), strip.width, max_lines=2):
                 ui.draw_text(surface, self.small_font, text, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
                 y += self.small_font.get_linesize()
             y += mm(1)
         line_height = self.small_font.get_linesize()
         for index, name in enumerate(names):
-            if y + line_height // 2 > new_draft.top - mm(1):
+            if y + line_height // 2 > foot - mm(1):
                 break  # not even the count of the rest fits
-            if y + line_height + line_height // 2 > new_draft.top - mm(1) and index < len(names) - 1:
+            if y + line_height + line_height // 2 > foot - mm(1) and index < len(names) - 1:
                 ui.draw_text(surface, self.small_font, f'+ {len(names) - index} more', ui.FACE_DIM,
                              (strip.left, y), max_width=strip.width)
                 break

@@ -47,6 +47,9 @@ TAKEN = dict(PICKED, players=8, started=True, last_look=dict(PICKED['last_look']
 CONFIRMED = dict(PICKED, players=8, started=True, last_look=dict(PICKED['last_look'], cards=FIFTEEN,
                                                                  doubt='I count 13 cards, I expected 14.',
                                                                  confirmed=True))
+# mtg_cube_draft PLAN 3.4: the look the panel's UNDO took back
+PICKED_STARTED = dict(PICKED, players=8, started=True)
+TAKEN_BACK = dict(READY, players=8, started=True, last_look=None, taken_back={'pack_number': 1, 'pick_number': 3})
 
 
 def mm(value):
@@ -186,6 +189,54 @@ def test_new_draft_asks_for_a_second_tap_then_asks_the_rdk_x3():
     assert app.app_link.sent == [(panel.CMD_DRAFT_NEW, None)]
 
 
+def test_undo_asks_for_a_second_tap_then_asks_the_rdk_x3():
+    """It takes back the last look (mtg_cube_draft PLAN 3.4): confirmed as NEW DRAFT is."""
+    app = drafting_app(draft=TAKEN)
+    app.draw()
+    tap(app, buttons(app)[draft_screen.UNDO_KEY].rect.center)
+    assert app.app_link.sent == []
+    app.draw()
+    armed = buttons(app)[draft_screen.UNDO_KEY]
+    assert armed.label == 'Tap again' and armed.colour == ui.RED
+    assert buttons(app)[draft_screen.NEW_DRAFT_KEY].label == draft_screen.NEW_DRAFT_LABEL
+    tap(app, armed.rect.center)
+    assert app.app_link.sent == [(panel.CMD_DRAFT_UNDO, None)]
+
+
+@pytest.mark.parametrize('draft', [NOT_STARTED, READY])
+def test_there_is_no_undo_with_no_look_to_take_back(draft):
+    """Before the first look, or from an older Jetson that does not say: NEW DRAFT across the foot, as before."""
+    for rotation in (90, 0):
+        app = drafting_app(draft=draft, rotation=rotation)
+        app.draw()
+        assert draft_screen.UNDO_KEY not in buttons(app)
+        assert buttons(app)[draft_screen.NEW_DRAFT_KEY].rect.width == buttons(app)[draft_screen.LOOK_KEY].rect.width
+
+
+def test_undo_is_off_while_a_look_is_under_way():
+    app = drafting_app(draft=dict(TAKEN, state=panel.DRAFT_LOOKING))
+    app.draw()
+    assert not buttons(app)[draft_screen.UNDO_KEY].enabled
+
+
+def test_the_foot_buttons_stack_in_the_landscape_strip_and_sit_side_by_side_in_the_portrait_one():
+    """NEW DRAFT, the one that loses the most, the lower: the furthest from LOOK."""
+    for rotation, stacked in ((90, True), (0, False)):
+        app = drafting_app(draft=TAKEN, rotation=rotation)
+        app.draw()
+        undo, new = buttons(app)[draft_screen.UNDO_KEY].rect, buttons(app)[draft_screen.NEW_DRAFT_KEY].rect
+        assert (undo.bottom < new.top) == stacked and (undo.right < new.left) == (not stacked)
+
+
+def test_a_look_taken_back_says_which_and_what_to_do():
+    assert draft_screen.position(TAKEN_BACK) == 'Pack 1 · pick 3'
+    assert draft_screen.pick(TAKEN_BACK) == ('Taken back', ui.YELLOW, False)
+    assert draft_screen.note(TAKEN_BACK) == 'Put the pack right, then LOOK.'
+    assert draft_screen.summary(TAKEN_BACK) == ('', [])
+    assert draft_screen.pick(dict(TAKEN_BACK, state=panel.DRAFT_LOOKING)) is None
+    assert draft_screen.pick(READY) != draft_screen.pick(TAKEN_BACK)
+
+
 def test_new_draft_is_off_while_a_look_is_under_way():
     app = drafting_app(draft=dict(READY, state=panel.DRAFT_LOOKING))
     app.draw()
@@ -212,7 +263,7 @@ def test_look_while_parking_asks_the_rdk_x3_too():
 
 @pytest.mark.parametrize('rotation', [90, 0])
 @pytest.mark.parametrize('draft', [READY, PARKING, PICKED, REFUSED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN,
-                                   CONFIRMED])
+                                   CONFIRMED, TAKEN_BACK, PICKED_STARTED])
 def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation, draft):
     """Seen on the robot: the title in the big font did not fit the landscape strip and was cut to "DRAFT...". The
     names of real cards can be long; those are allowed to be cut, nothing else, the parking's longest instruction
@@ -432,9 +483,10 @@ def test_the_summary_breaks_only_between_its_parts():
 
 
 @pytest.mark.parametrize('rotation', [90, 0])
-@pytest.mark.parametrize('draft', [PICKED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN, CONFIRMED])
-def test_nothing_in_the_strip_runs_into_new_draft(rotation, draft):
-    """Seen in a rendering: with the players in the summary, '+ 14 more' was drawn over the button's top."""
+@pytest.mark.parametrize('draft', [PICKED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN, CONFIRMED, TAKEN_BACK,
+                                   PICKED_STARTED])
+def test_nothing_in_the_strip_runs_into_the_buttons_at_its_foot(rotation, draft):
+    """Seen in a rendering: with the players in the summary, '+ 14 more' was drawn over NEW DRAFT's top."""
     app = drafting_app(draft=draft, rotation=rotation)
     placed = []
     original = ui.draw_text
@@ -448,9 +500,10 @@ def test_nothing_in_the_strip_runs_into_new_draft(rotation, draft):
         app.draw()
     finally:
         ui.draw_text = original
-    new_draft = buttons(app)[draft_screen.NEW_DRAFT_KEY].rect
+    foot = [buttons(app)[key].rect for key in (draft_screen.UNDO_KEY, draft_screen.NEW_DRAFT_KEY) if key in buttons(app)]
+    top, left = min(rect.top for rect in foot), min(rect.left for rect in foot)
     labels = {button.label for button in app.buttons}
     for text, (x, y), line_height in placed:
-        if text in labels or x < new_draft.left:
+        if text in labels or x < left:
             continue  # a button's own label, or the picture's
-        assert y + line_height / 2 <= new_draft.top + 1, text
+        assert y + line_height / 2 <= top + 1, text

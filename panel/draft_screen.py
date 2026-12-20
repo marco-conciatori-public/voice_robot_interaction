@@ -27,6 +27,8 @@ MAT_ASPECT = math.sqrt(2)
 LOOK_KEY = 'draft_look'
 NEW_DRAFT_KEY = 'draft_new'
 NEW_DRAFT_LABEL = 'NEW DRAFT'
+UNDO_KEY = 'draft_undo'
+UNDO_LABEL = 'UNDO'
 FEWER_PLAYERS_KEY = 'draft_fewer_players'
 MORE_PLAYERS_KEY = 'draft_more_players'
 PICK_COLOUR = panel.PICK_COLOUR
@@ -109,7 +111,7 @@ def pick(draft):
         return None
     look = draft.get('last_look')
     if not isinstance(look, dict):
-        return None
+        return ('Taken back', ui.YELLOW, False) if taken_back(draft) else None
     if look.get('doubt') and not look.get('confirmed'):
         # mtg_cube_draft PLAN 3.3: what does not add up, its cards outlined in red; the same look again goes on
         return look['doubt'], ui.RED, False
@@ -130,12 +132,27 @@ def note(draft):
         return None
     look = draft.get('last_look')
     if not isinstance(look, dict):
-        return None
+        return 'Put the pack right, then LOOK.' if taken_back(draft) else None
     if look.get('taken') and look.get('pick'):
         return 'Already taken out of this pack: pass it on.'
     if look.get('doubt'):
         return 'Checked at the table: going on.' if look.get('confirmed') else 'Check, then LOOK.'
     return None
+
+
+def taken_back(draft):
+    """(pack number, pick number) of the look the panel's UNDO took back last (mtg_cube_draft PLAN 3.4), until the
+    next look; None otherwise. Named by its pack and pick, as the strip showed it: the table never sees look
+    numbers."""
+    back = draft.get('taken_back') if isinstance(draft, dict) else None
+    if not isinstance(back, dict) or not back.get('pack_number') or not back.get('pick_number'):
+        return None
+    return back['pack_number'], back['pick_number']
+
+
+def undoable(draft) -> bool:
+    """Whether UNDO has a look to take back: one placed in this draft, from a Jetson that says so."""
+    return isinstance(draft, dict) and draft.get('started') is True
 
 
 def players(draft):
@@ -156,7 +173,10 @@ def position(draft):
     if not isinstance(draft, dict) or draft.get('state') != panel.DRAFT_READY:
         return None
     look = draft.get('last_look')
-    if not isinstance(look, dict) or not look.get('pack_number') or not look.get('pick_number'):
+    if not isinstance(look, dict):
+        back = taken_back(draft)
+        return f'Pack {back[0]} · pick {back[1]}' if back else None  # the look UNDO took back
+    if not look.get('pack_number') or not look.get('pick_number'):
         return None
     return f'Pack {look["pack_number"]} · pick {look["pick_number"]}'
 
@@ -183,6 +203,13 @@ def wrap_in_largest(choices, text: str, max_width: int) -> tuple:
         if lines is not None and len(lines) <= max_lines:
             return font, lines
     return font, ui.wrap_text(font, text, max_width, max_lines=max_lines)
+
+
+def holds_whole(choices, text: str, max_width: int) -> bool:
+    """Whether one of choices, (font, most lines), holds text whole, as wrap_in_largest tries them."""
+    words = str(text).split()
+    return any((lines := _wrapped_whole(font, words, max_width)) is not None and len(lines) <= max_lines
+               for font, max_lines in choices)
 
 
 def _wrapped_whole(font, words: list, max_width: int):

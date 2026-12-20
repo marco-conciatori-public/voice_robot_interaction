@@ -291,7 +291,7 @@ def test_entering_takes_the_camera_sets_the_focus_over_the_mat_and_gets_ready():
 
     draft = service.snapshot()
     assert draft == {'state': panel.DRAFT_READY, 'error': None, 'look_count': 0, 'last_look': None, 'parking': None,
-                     'players': 8, 'started': False}
+                     'players': 8, 'started': False, 'taken_back': None}
     assert usb.calls == ['reserve']
     assert service.fakes.camera.opened and service.fakes.camera.focus == 250
     assert service.fakes.sweep.regions == [(100, 100, 800, 600)]
@@ -473,7 +473,7 @@ def test_entering_again_after_a_failure_starts_afresh():
     run_queued(service)
     service.set_draft_mode(active=True)
     assert service.snapshot() == {'state': panel.DRAFT_STARTING, 'error': None, 'look_count': 0, 'last_look': None,
-                                  'parking': None, 'players': None, 'started': False}
+                                  'parking': None, 'players': None, 'started': False, 'taken_back': None}
 
 
 def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(monkeypatch):
@@ -1129,3 +1129,80 @@ def test_the_players_tapped_while_parking_show_at_once(capsys):
     assert shown == [1]
     assert service.fakes.drafts[-1].players == 1
     assert capsys.readouterr().out.count('Drafting: 1 player at the table') == 1
+
+
+
+# ---------------------------------------------------------------------------------------------- taken back
+
+
+def test_a_look_taken_back_goes_from_the_panel_and_the_next_look_redoes_it(capsys):
+    """mtg_cube_draft PLAN 3.4: the panel's UNDO, through the RDK X3."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet'), unread=0))
+    service.verbose = 1
+    look_once(service)
+    look_again(service, cards=('Time Walk', 'Ancestral Recall'))
+    before = service.frame()
+
+    service.undo()
+    run_queued(service)
+
+    snapshot = service.snapshot()
+    assert snapshot['last_look'] is None and snapshot['taken_back'] == {'pack_number': 1, 'pick_number': 2}
+    assert snapshot['started'] is True and service.frame() is not before
+    assert 'Drafting: pack 1 pick 2 taken back, asked from the panel (0 drafted)' in capsys.readouterr().out
+    look = look_again(service)
+    assert (look['pack_number'], look['pick_number'], look['doubt']) == (1, 2, None)
+    assert service.snapshot()['taken_back'] is None
+    assert service.fakes.pick_engine.calls[-1]['pool'] == ['oracle Black Lotus']
+
+
+def test_a_doubt_confirmed_by_mistake_taken_back_is_a_doubt_again():
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet', 'Time Walk'),
+                                                     unread=0))
+    look_once(service)
+    look_again(service, cards=('Ancestral Recall', 'Mox Pearl'))  # one card short of the three due
+    assert look_again(service)['confirmed']
+
+    service.undo()
+    run_queued(service)
+
+    look = look_again(service)
+    assert look['doubt'] and not look['confirmed'] and look['pick'] is None
+
+
+def test_taken_back_to_the_start_the_draft_has_not_started_and_there_is_nothing_more_to_take_back(capsys):
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    service.verbose = 1
+    look_once(service)
+    service.undo()
+    service.undo()
+    run_queued(service)
+    assert service.snapshot()['started'] is False
+    assert service.snapshot()['taken_back'] == {'pack_number': 1, 'pick_number': 1}
+    assert 'Drafting: nothing to take back' in capsys.readouterr().out
+
+
+def test_an_undo_asked_after_a_look_takes_that_look_back():
+    """Queued like a look: it takes back the look before it, never half of one."""
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    service.draft_look()
+    service.undo()
+    run_queued(service)
+    assert service.fakes.drafts[0].count is None
+
+
+def test_an_undo_outside_the_drafting_does_nothing():
+    service = make_service()
+    service.undo()
+    assert service._requests.empty()
+
+
+def test_a_new_draft_forgets_a_look_taken_back():
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    look_once(service)
+    service.undo()
+    service.new_draft()
+    run_queued(service)
+    assert service.snapshot()['taken_back'] is None

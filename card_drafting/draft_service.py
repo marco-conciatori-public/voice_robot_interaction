@@ -82,6 +82,7 @@ _STOP = 'stop'
 _LOOK = 'look'
 _NEW = 'new draft'
 _PLAYERS = 'players'
+_UNDO = 'undo'
 
 _READ_COLOUR = (60, 200, 60)  # BGR
 _UNREAD_COLOUR = (40, 40, 230)
@@ -180,6 +181,7 @@ class DraftService:
         self._error = None
         self._look_count = 0
         self._last_look = None
+        self._taken_back = None  # where the look the last undo took back fell, until the next look
         self._parking = None  # the last live frame's parking advice, for the panel, while parking
         self._frame = None  # the panel's drafting frame: {'image': JPEG bytes, 'timestamp', 'format': '.jpg'}
         self._reserved = False
@@ -209,6 +211,7 @@ class DraftService:
             if active:
                 # a new drafting: nothing from the last one is shown
                 self._state, self._error, self._look_count, self._last_look = panel.DRAFT_STARTING, None, 0, None
+                self._taken_back = None
                 self._parking = None
         self._requests.put(_START if active else _STOP)
 
@@ -228,6 +231,14 @@ class DraftService:
             if not self._wanted:
                 return
         self._requests.put(_NEW)
+
+    def undo(self) -> None:
+        """robot_link.drafting.CMD_DRAFT_UNDO: the last look the draft went on with taken back (mtg_cube_draft PLAN
+        3.4). Queued like a look, so it takes back the look before it, never half of one."""
+        with self._lock:
+            if not self._wanted:
+                return
+        self._requests.put(_UNDO)
 
     def change_players(self, change) -> None:
         """robot_link.drafting.CMD_DRAFT_PLAYERS: one player more or fewer at the table (mtg_cube_draft PLAN 3.3).
@@ -252,6 +263,7 @@ class DraftService:
                 return None
             return {'state': self._state, 'error': self._error, 'look_count': self._look_count,
                     'players': self._draft_shown['players'], 'started': self._draft_shown['started'],
+                    'taken_back': dict(self._taken_back) if self._taken_back is not None else None,
                     'last_look': dict(self._last_look) if self._last_look is not None else None,
                     'parking': dict(self._parking) if self._parking is not None else None}
 
@@ -285,6 +297,8 @@ class DraftService:
                 self._new_draft()
             elif request == _PLAYERS:
                 self._change_players()
+            elif request == _UNDO:
+                self._undo()
         except Exception as e:
             thread_health.report_exception(exception=e, message=f'Drafting: {request} failed')
             self._fail(f'{type(e).__name__}: {e}')
@@ -514,6 +528,7 @@ class DraftService:
             said = False
         with self._lock:
             self._last_look = look
+            self._taken_back = None
             self._look_count += 1
         if self.verbose >= 1:
             lost = '' if look['mat_found'] else ', mat not found'
@@ -585,13 +600,38 @@ class DraftService:
         self.draft = self.library['new_draft'](players=self.players)
         self._show_draft()
         with self._lock:
+            self._last_look, self._taken_back = None, None
+        self._show_mat()
+        if self.verbose >= 1:
+            print(f'Drafting: a new draft, asked from the panel ({drafted} cards drafted in the last one)')
+
+    def _undo(self) -> None:
+        """The last look the draft went on with taken back (mtg_cube_draft PLAN 3.4): the draft as it was before it,
+        for one placed wrongly, a doubt confirmed by mistake say, while its pack is still on the mat. The strip says
+        which pack and pick went, and the picture becomes the mat as it lies now, as for a new draft."""
+        if self.draft is None:
+            return  # not up
+        position = self.draft.undo()
+        if position is None:
+            if self.verbose >= 1:
+                print('Drafting: nothing to take back')
+            return
+        self._show_draft()
+        with self._lock:
             self._last_look = None
+            self._taken_back = {'pack_number': position.pack_number, 'pick_number': position.pick_number}
+        self._show_mat()
+        if self.verbose >= 1:
+            print(f'Drafting: pack {position.pack_number} pick {position.pick_number} taken back, asked from the '
+                  f'panel ({len(self.draft.pool)} drafted)')
+
+    def _show_mat(self) -> None:
+        """The picture as the mat lies now, nothing outlined, once its last look is gone from the strip."""
+        with self._lock:
             ready = self._state == panel.DRAFT_READY
         if ready and self.camera is not None:
             image = self.camera.fresh_capture()
             self._publish_frame(image, location=self.recogniser.locate(image))
-        if self.verbose >= 1:
-            print(f'Drafting: a new draft, asked from the panel ({drafted} cards drafted in the last one)')
 
     def _change_players(self) -> None:
         """The players asked for (mtg_cube_draft PLAN 3.3), kept for the drafts after too."""
