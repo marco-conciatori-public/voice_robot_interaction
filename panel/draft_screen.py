@@ -115,7 +115,9 @@ def pick(draft):
         return None
     look = draft.get('last_look')
     if not isinstance(look, dict):
-        return ('Taken back', ui.YELLOW, False) if taken_back(draft) else None
+        if taken_back(draft):
+            return 'Taken back', ui.YELLOW, False
+        return ('Resumed', ui.GREEN, False) if resumed(draft) else None
     if look.get('doubt') and not look.get('confirmed'):
         # mtg_cube_draft PLAN 3.3: what does not add up, its cards outlined in red; the same look again goes on
         return look['doubt'], ui.RED, False
@@ -136,7 +138,13 @@ def note(draft):
         return None
     look = draft.get('last_look')
     if not isinstance(look, dict):
-        return 'Put the pack right, then LOOK.' if taken_back(draft) else None
+        if taken_back(draft):
+            return 'Put the pack right, then LOOK.'
+        going_on = resumed(draft)
+        if going_on is None:
+            return None
+        # NEW DRAFT, right below, is the way out for a table that wanted a new draft
+        return f'{going_on[2]} card{"" if going_on[2] == 1 else "s"} drafted.'
     if look.get('taken') and look.get('pick'):
         return 'Already taken out of this pack: pass it on.'
     if look.get('doubt'):
@@ -159,6 +167,15 @@ def taken_back(draft):
     if not isinstance(back, dict) or not back.get('pack_number') or not back.get('pick_number'):
         return None
     return back['pack_number'], back['pick_number']
+
+
+def resumed(draft):
+    """(pack number, pick number, cards drafted) of the draft kept on disk that entering went on with (mtg_cube_draft
+    PLAN 3.5), where its last look stood, until the next look; None otherwise."""
+    going_on = draft.get('resumed') if isinstance(draft, dict) else None
+    if not isinstance(going_on, dict) or not going_on.get('pack_number') or not going_on.get('pick_number'):
+        return None
+    return going_on['pack_number'], going_on['pick_number'], int(going_on.get('drafted') or 0)
 
 
 _SPOT_COLOURS = {'pick': PICK_COLOUR, 'doubted': ui.RED, 'unread': ui.RED}
@@ -208,8 +225,8 @@ def position(draft):
         return None
     look = draft.get('last_look')
     if not isinstance(look, dict):
-        back = taken_back(draft)
-        return f'Pack {back[0]} · pick {back[1]}' if back else None  # the look UNDO took back
+        back = taken_back(draft) or resumed(draft)  # the look UNDO took back, or the draft's last on entering
+        return f'Pack {back[0]} · pick {back[1]}' if back else None
     if not look.get('pack_number') or not look.get('pick_number'):
         return None
     return f'Pack {look["pack_number"]} · pick {look["pick_number"]}'

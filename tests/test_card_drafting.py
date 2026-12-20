@@ -12,9 +12,11 @@ socket faked (CLAUDE.md, Tests).
 
 import os
 import sys
+import json
 import types
 from pathlib import Path
 
+import cv2
 import numpy
 import pytest
 
@@ -72,11 +74,17 @@ class FakeLocation:
 
 
 class FakeCard:
+    """mtg_cube_draft's CardMatch: a card read, or with no name the best guess at one it could not read."""
+
     def __init__(self, name, x_mm, y_mm=20.0):
         self.name = name
         self.oracle_id = f'oracle {name}' if name else None
         self.x_mm = x_mm
         self.y_mm = y_mm
+        self.distance, self.runner_up_name, self.runner_up_distance = (60, 'Mox Jet', 95) if name else (130, '', 135)
+        self.margin = self.runner_up_distance - self.distance
+        self.centre_mm = (x_mm + 31.5, y_mm + 44.0)
+        self.angle_degrees = 0.0
 
     def corners_mm(self):
         x, y = self.x_mm, self.y_mm
@@ -214,6 +222,7 @@ MEMORY = {}
 @pytest.fixture(autouse=True)
 def focus_memory(tmp_path):
     MEMORY['path'] = str(tmp_path / 'output' / 'drafting_focus.json')
+    MEMORY['drafts'] = tmp_path / 'drafts'  # where the drafts are kept (mtg_cube_draft PLAN 3.5)
     return MEMORY['path']
 
 
@@ -238,7 +247,9 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
                 'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking, 'pick_engine': pick_engine,
                 'card_clips': clips,
-                'new_draft': lambda players=None: new_draft(drafts, pack_size=pack_size, players=players)}
+                'new_draft': lambda players=None: new_draft(drafts, pack_size=pack_size, players=players),
+                'draft_archive': library().DraftArchive(folder=MEMORY['drafts']),
+                'card_entry': library().card_entry}
 
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
                            camera_factory=lambda parameters: camera, library_loader=loader,
@@ -249,9 +260,17 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
     return service
 
 
+def library():
+    """mtg_cube_draft's draft_log, from the submodule: the drafts kept on disk, in each test's own folder."""
+    if draft_service.LIBRARY_FOLDER not in sys.path:
+        sys.path.insert(0, draft_service.LIBRARY_FOLDER)
+    from mtg_cube_draft.runtime import draft_log
+    return draft_log
+
+
 def new_draft(drafts, pack_size, players):
-    """mtg_cube_draft's DraftState, from the submodule, as the library's new_draft makes one at every entering and
-    every new draft asked for: at the players the table set, or the config's eight."""
+    """mtg_cube_draft's DraftState, from the submodule, as the library's new_draft makes one when the last draft is
+    not resumed and at every new draft asked for: at the players the table set, or the config's eight."""
     if draft_service.LIBRARY_FOLDER not in sys.path:
         sys.path.insert(0, draft_service.LIBRARY_FOLDER)
     from mtg_cube_draft.runtime.draft_state import DraftState
@@ -291,7 +310,7 @@ def test_entering_takes_the_camera_sets_the_focus_over_the_mat_and_gets_ready():
 
     draft = service.snapshot()
     assert draft == {'state': panel.DRAFT_READY, 'error': None, 'look_count': 0, 'last_look': None, 'parking': None,
-                     'players': 8, 'started': False, 'taken_back': None}
+                     'players': 8, 'started': False, 'taken_back': None, 'resumed': None}
     assert usb.calls == ['reserve']
     assert service.fakes.camera.opened and service.fakes.camera.focus == 250
     assert service.fakes.sweep.regions == [(100, 100, 800, 600)]
@@ -473,7 +492,8 @@ def test_entering_again_after_a_failure_starts_afresh():
     run_queued(service)
     service.set_draft_mode(active=True)
     assert service.snapshot() == {'state': panel.DRAFT_STARTING, 'error': None, 'look_count': 0, 'last_look': None,
-                                  'parking': None, 'players': None, 'started': False, 'taken_back': None}
+                                  'parking': None, 'players': None, 'started': False, 'taken_back': None,
+                                  'resumed': None}
 
 
 def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(monkeypatch):
@@ -944,16 +964,134 @@ def test_a_look_that_cannot_see_the_whole_mat_is_not_placed_in_the_draft():
     assert service.fakes.drafts[-1].count is None
 
 
-def test_entering_again_starts_an_empty_draft():
-    """Marco, 2026-12-20: a new draft at every entering, until PLAN 3.5 keeps one on disk."""
-    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
-    look_once(service)
+# ---------------------------------------------------------------------------------------------- kept on disk
+
+
+def leave(service):
     service.set_draft_mode(active=False)
     run_queued(service)
+
+
+def enter(service):
+    service.set_draft_mode(active=True)
+    run_queued(service)
+
+
+def kept_log(service=None):
+    """The lines of the last draft's log, as dicts."""
+    folder = sorted(MEMORY['drafts'].iterdir())[-1]
+    return [json.loads(line) for line in (folder / 'log.jsonl').read_text(encoding='utf-8').splitlines()]
+
+
+def test_entering_again_goes_on_with_the_draft(capsys):
+    """mtg_cube_draft PLAN 3.5, Marco 2026-12-20: the last draft, recent and with picks left, is resumed, and the
+    panel says where it stood until the next look."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    service.verbose = 1
+    look_once(service)
+    leave(service)
+    enter(service)
+
+    assert service.snapshot()['resumed'] == {'pack_number': 1, 'pick_number': 1, 'drafted': 1}
+    assert service.snapshot()['started'] and len(service.fakes.drafts) == 1
+    assert ' resumed, last changed 0 minutes ago' in capsys.readouterr().out
+    look = look_again(service, cards=('Sol Ring',))  # the pick taken out
+    assert look['taken'] and look['pick'] == 'Black Lotus'
+    assert service.snapshot()['resumed'] is None
+    assert [line['event'] for line in kept_log()] == ['look', 'left', 'resumed', 'look']
+
+
+def test_after_a_crash_the_app_goes_on_with_the_draft_as_kept():
+    """A new service, as the app restarted, with the draft kept by the one before."""
+    first = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    look_once(first)
+    look_again(first, cards=('Time Walk',))  # the next pack, with Black Lotus in the pool
+
+    service = make_service(recogniser=FakeRecogniser(cards=('Time Walk',), unread=0))
+    enter(service)
+
+    assert service.fakes.drafts == []  # none new
+    assert service.snapshot()['resumed'] == {'pack_number': 1, 'pick_number': 2, 'drafted': 2}
+    service.undo()
+    run_queued(service)  # the looks UNDO can take back are kept too
+    assert service.snapshot()['taken_back'] == {'pack_number': 1, 'pick_number': 2}
+    assert service.draft.drafted == ['oracle Black Lotus']
+
+
+def test_entering_again_after_a_new_draft_starts_an_empty_one():
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    look_once(service)
+    service.new_draft()
+    run_queued(service)
+    assert kept_log()[-1]['event'] == 'ended'
+    leave(service)
     look = look_once(service)
     assert (look['pack_number'], look['pick_number']) == (1, 1) and not look['taken']  # a pack new to this draft
-    assert service.fakes.pick_engine.calls[-1]['pool'] == []
-    assert len(service.fakes.drafts) == 2
+    assert service.snapshot()['resumed'] is None and len(service.fakes.drafts) == 3
+    assert len(list(MEMORY['drafts'].iterdir())) == 2
+
+
+def test_a_drafting_entered_and_left_without_a_look_keeps_nothing():
+    service = make_service()
+    enter(service)
+    leave(service)
+    enter(service)
+    assert not MEMORY['drafts'].exists() and len(service.fakes.drafts) == 2
+
+
+def test_each_look_is_kept_with_its_photograph_and_every_card_s_distance_and_margin(capsys):
+    """For going over a look on the PC: the panel shows neither (mtg_cube_draft PLAN 1.6)."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=1))
+    service.verbose = 1
+    look_once(service)
+
+    folder = sorted(MEMORY['drafts'].iterdir())[-1]
+    line = kept_log()[0]
+    assert line['look'] == 1 and line['capture'] == 'look_0001.jpg'
+    assert cv2.imread(str(folder / 'look_0001.jpg')).shape == (HEIGHT, WIDTH, 3)
+    assert [(card['name'], card['distance'], card['margin']) for card in line['cards']] == [
+        ('Sol Ring', 60, 35), ('Black Lotus', 60, 35)]
+    assert [(card['name'], card['distance']) for card in line['unread']] == [(None, 130)]
+    assert (line['pick'], line['pack_number'], line['pick_number'], line['drafted']) == (None, 1, 1, 0)
+    assert line['focus'] == 250 and line['said'] is False and 'spots' not in line
+    assert f'[{folder.name}/look_0001]' in capsys.readouterr().out
+
+
+def test_undo_new_draft_and_the_players_are_in_the_log():
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    look_once(service)
+    service.undo()
+    run_queued(service)
+    service.new_draft()
+    run_queued(service)
+    lines = kept_log()
+    assert [line['event'] for line in lines] == ['look', 'undo', 'ended']
+    assert (lines[1]['pack_number'], lines[1]['pick_number']) == (1, 1)
+
+
+def test_a_disk_that_fails_is_said_and_the_drafting_goes_on(capsys, monkeypatch):
+    def full(*args, **kwargs):
+        raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(library().DraftArchive, 'start', full)
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    service.verbose = 1
+    assert look_once(service)['pick'] == 'Black Lotus'
+    assert 'the draft could not be kept on disk (OSError: [Errno 28] No space left on device)' in \
+        capsys.readouterr().out
+
+
+def test_a_resumed_draft_sets_the_players_for_a_new_draft_after_it():
+    first = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    enter(first)
+    first.change_players(-5)
+    run_queued(first)
+    first.draft_look()
+    run_queued(first)
+
+    service = make_service()
+    enter(service)
+    assert service.players == 3 and service.snapshot()['players'] == 3
 
 
 def test_the_log_says_where_the_look_falls_in_the_draft(capsys):

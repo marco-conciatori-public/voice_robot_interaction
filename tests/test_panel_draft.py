@@ -54,6 +54,8 @@ SPOTS = [{'name': 'Sol Ring', 'kind': 'read', 'x': 0.2, 'y': 0.3, 'width': 0.15}
          {'name': None, 'kind': 'unread', 'x': 0.8, 'y': 0.3, 'width': 0.15}]
 SPOTTED = dict(PICKED_STARTED, last_look=dict(PICKED['last_look'], unreadable=1, spots=SPOTS))
 TAKEN_BACK = dict(READY, players=8, started=True, last_look=None, taken_back={'pack_number': 1, 'pick_number': 3})
+RESUMED = dict(READY, players=8, started=True, last_look=None,
+               resumed={'pack_number': 2, 'pick_number': 5, 'drafted': 19})
 
 
 def mm(value):
@@ -241,6 +243,19 @@ def test_a_look_taken_back_says_which_and_what_to_do():
     assert draft_screen.pick(READY) != draft_screen.pick(TAKEN_BACK)
 
 
+def test_a_draft_resumed_on_entering_says_where_it_stood():
+    """mtg_cube_draft PLAN 3.5: the draft kept on disk, gone on with, until the next look."""
+    assert draft_screen.position(RESUMED) == 'Pack 2 · pick 5'
+    assert draft_screen.pick(RESUMED) == ('Resumed', ui.GREEN, False)
+    assert draft_screen.note(RESUMED) == '19 cards drafted.'
+    one = dict(RESUMED, resumed={'pack_number': 1, 'pick_number': 1, 'drafted': 1})
+    assert draft_screen.note(one) == '1 card drafted.'
+    assert draft_screen.pick(dict(RESUMED, state=panel.DRAFT_PARKING)) is None
+    assert draft_screen.resumed(dict(RESUMED, resumed={'pack_number': 2})) is None
+    assert draft_screen.pick(PICKED_STARTED) != draft_screen.pick(RESUMED)  # a look since: its own words
+    assert draft_screen.undoable(RESUMED) and draft_screen.players(RESUMED) is None
+
+
 def test_new_draft_is_off_while_a_look_is_under_way():
     app = drafting_app(draft=dict(READY, state=panel.DRAFT_LOOKING))
     app.draw()
@@ -267,7 +282,7 @@ def test_look_while_parking_asks_the_rdk_x3_too():
 
 @pytest.mark.parametrize('rotation', [90, 0])
 @pytest.mark.parametrize('draft', [READY, PARKING, PICKED, REFUSED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN,
-                                   CONFIRMED, TAKEN_BACK, PICKED_STARTED, SPOTTED])
+                                   CONFIRMED, TAKEN_BACK, PICKED_STARTED, SPOTTED, RESUMED])
 def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation, draft):
     """Seen on the robot: the title in the big font did not fit the landscape strip and was cut to "DRAFT...". The
     names of real cards can be long; those are allowed to be cut, nothing else, the parking's longest instruction
@@ -488,7 +503,7 @@ def test_the_summary_breaks_only_between_its_parts():
 
 @pytest.mark.parametrize('rotation', [90, 0])
 @pytest.mark.parametrize('draft', [PICKED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN, CONFIRMED, TAKEN_BACK,
-                                   PICKED_STARTED, SPOTTED])
+                                   PICKED_STARTED, SPOTTED, RESUMED])
 def test_nothing_in_the_strip_runs_into_the_buttons_at_its_foot(rotation, draft):
     """Seen in a rendering: with the players in the summary, '+ 14 more' was drawn over NEW DRAFT's top."""
     app = drafting_app(draft=draft, rotation=rotation)

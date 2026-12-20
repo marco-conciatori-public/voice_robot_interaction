@@ -41,8 +41,13 @@ The draft itself is the library's draft state (mtg_cube_draft PLAN 3.1, runtime/
 the whole mat is placed in the draft by its number of cards, read or not. The same number as the last pack is that
 pack again, picked again; fewer is the next pick, and the last pack's pick joins the pool; more is a new pack. The
 pick engine weighs the pack against that pool, and the panel shows the pack and pick numbers. A new draft starts
-each time the sub-mode is entered (Marco, 2026-12-20), until PLAN 3.5 keeps it on disk, and when the panel's NEW
-DRAFT is tapped twice (PLAN 3.2, robot_link drafting.CMD_DRAFT_NEW through the RDK X3).
+when the panel's NEW DRAFT is tapped twice (PLAN 3.2, robot_link drafting.CMD_DRAFT_NEW through the RDK X3).
+
+Each draft is kept on disk (PLAN 3.5, the library's runtime/draft_log.py, in its data/drafts): the draft state after
+every change, and each look with the photograph it read and every card's distance and margin, to go over on the PC.
+Entering resumes the last draft if it still has picks left and its last change is recent (Marco, 2026-12-20), so a
+crash, a power cut or leaving and coming back the same evening go on with it, and the panel says so; otherwise a
+new draft starts. A disk that fails is said in the log and the drafting goes on, the draft whole in memory.
 
 The draft state also checks each look by its cards (PLAN 3.3): the cube is singleton, so the cards say which pack it
 is, and with the players at the table known (the panel's - and +, until the first look) which pack is due. What
@@ -189,7 +194,10 @@ class DraftService:
         self.camera = None
         self.library = None
         self.recogniser = None
-        self.draft = None  # the library's DraftState: new at every entering, and at every new draft asked for
+        self.draft = None  # the library's DraftState: resumed or new at every entering, new at every NEW DRAFT
+        self.archive = None  # the library's DraftArchive: the drafts kept on disk
+        self.log = None  # the library's DraftLog of the draft, from its first look on; None before
+        self._resumed = None  # where the draft resumed on entering stood, for the panel until the next look
         self.players = None  # the players the table set on the panel, for the drafts after too; None: the config's
         self._players_change = 0  # taps not handled yet
         self._draft_shown = {'players': None, 'started': False}  # the draft state's, for the panel
@@ -212,7 +220,7 @@ class DraftService:
             if active:
                 # a new drafting: nothing from the last one is shown
                 self._state, self._error, self._look_count, self._last_look = panel.DRAFT_STARTING, None, 0, None
-                self._taken_back, self._refused = None, False
+                self._taken_back, self._refused, self._resumed = None, False, None
                 self._parking = None
         self._requests.put(_START if active else _STOP)
 
@@ -265,6 +273,7 @@ class DraftService:
             return {'state': self._state, 'error': self._error, 'look_count': self._look_count,
                     'players': self._draft_shown['players'], 'started': self._draft_shown['started'],
                     'taken_back': dict(self._taken_back) if self._taken_back is not None else None,
+                    'resumed': dict(self._resumed) if self._resumed is not None else None,
                     'last_look': dict(self._last_look) if self._last_look is not None else None,
                     'parking': dict(self._parking) if self._parking is not None else None}
 
@@ -316,7 +325,7 @@ class DraftService:
                 print('Drafting: the app camera did not let the device go in time')
         self.library = self.library_loader()
         self.recogniser = self.library['recogniser']
-        self.draft = self.library['new_draft'](players=self.players)
+        self._open_draft()
         self._show_draft()
         clips = self.library.get('card_clips')
         if clips is not None and self.verbose >= 1:
@@ -462,7 +471,10 @@ class DraftService:
         if self._reserved and self.usb_camera is not None:
             self.usb_camera.release()
         self._reserved = False
-        self.recogniser = self.library = self.draft = None
+        if self.log is not None:
+            # a line, not a save: the draft's last change, which a resume goes by, is its last look's
+            self._on_disk(lambda: self.log.record('left'))
+        self.recogniser = self.library = self.draft = self.archive = self.log = None
         self._show_draft()
         with self._lock:
             self._state, self._error, self._frame, self._look_pending = None, None, None, False
@@ -478,6 +490,7 @@ class DraftService:
             return  # not up (an error, or left meanwhile): the panel shows why
         self._set_state(panel.DRAFT_LOOKING)
         started = time.monotonic()
+        self._start_log()
         image = self.camera.fresh_capture()
         # the cards the draft expects, if the pack is one seen before: a second chance for a card not read
         expected = self.draft.expected_cards() if self.draft is not None else frozenset()
@@ -502,6 +515,8 @@ class DraftService:
                 if whole and (position is None or position.to_pick) else None)
         if position is not None and position.to_pick:
             self.draft.choose(pick.oracle_id if pick is not None else None)
+        if position is not None:
+            self._keep()  # before anything is said: a crash from here on resumes with this look placed
         placed = position is not None and position.placed
         look = {
             'mat_found': bool(recognition.location.found),
@@ -536,7 +551,7 @@ class DraftService:
         self._refused = refused and doubt is None and taken is None
         with self._lock:
             self._last_look = look
-            self._taken_back = None
+            self._taken_back = self._resumed = None
             self._look_count += 1
         if self.verbose >= 1:
             lost = '' if look['mat_found'] else ', mat not found'
@@ -550,11 +565,21 @@ class DraftService:
             chosen = f', in doubt ({spoken}): {doubt.text}' if doubt is not None else chosen
             chosen = f', pick already taken out: {look["pick"]} ({spoken})' if taken is not None else chosen
             checked = f', confirmed at the table: {position.doubt.text}' if placed and position.confirmed else ''
+            # where the photograph goes: to find the look on the PC
+            kept = f' [{self.log.name}/look_{self.log.looks + 1:04d}]' if self.log is not None else ''
             print(f'Drafting: look {self._look_count}: {len(look["cards"])} cards, {look["unreadable"]} unreadable, '
-                  f'{look["seconds"]} s{lost}{where}{chosen}{checked}')
+                  f'{look["seconds"]} s{lost}{where}{chosen}{checked}{kept}')
+        details = {**look, 'cards': [self.library['card_entry'](card) for card in recognition.cards],
+                   'unread': [self.library['card_entry'](card) for card in recognition.unread],
+                   'pick_oracle_id': pick.oracle_id if pick is not None else None, 'without_unread': without_unread,
+                   'said': said, 'expected': len(expected), 'focus': self.focus,
+                   'drafted': len(self.draft.drafted) if self.draft is not None else None}
+        del details['spots']  # the panel's, in fractions of its picture: the cards' own millimetres are in cards
         if whole:
             self._set_state(panel.DRAFT_READY)
+            self._record_look(image, details)  # after the panel has it all: the photograph takes a moment
             return
+        self._record_look(image, details)
         if self.verbose >= 1:
             print('Drafting: the mat is not whole in the frame: back to the parking')
         # the robot is about to move, and the focus with it: measured again over the mat once it is parked
@@ -629,11 +654,15 @@ class DraftService:
         if self.draft is None:
             return  # not up: entering starts a new draft anyway
         drafted = len(self.draft.drafted)
+        if self.log is not None:
+            # kept as it was, never to be resumed: the next look starts the new draft's folder
+            self._on_disk(lambda: self.log.end(self.draft, names=self._names))
+            self.log = None
         self.draft = self.library['new_draft'](players=self.players)
         self._show_draft()
         self._refused = False
         with self._lock:
-            self._last_look, self._taken_back = None, None
+            self._last_look, self._taken_back, self._resumed = None, None, None
         self._show_mat()
         if self.verbose >= 1:
             print(f'Drafting: a new draft, asked from the panel ({drafted} cards drafted in the last one)')
@@ -649,15 +678,66 @@ class DraftService:
             if self.verbose >= 1:
                 print('Drafting: nothing to take back')
             return
+        self._keep(event='undo', pack_number=position.pack_number, pick_number=position.pick_number)
         self._show_draft()
         self._refused = False
         with self._lock:
-            self._last_look = None
+            self._last_look, self._resumed = None, None
             self._taken_back = {'pack_number': position.pack_number, 'pick_number': position.pick_number}
         self._show_mat()
         if self.verbose >= 1:
             print(f'Drafting: pack {position.pack_number} pick {position.pick_number} taken back, asked from the '
                   f'panel ({len(self.draft.pool)} drafted)')
+
+    def _open_draft(self) -> None:
+        """The draft to go on with (mtg_cube_draft PLAN 3.5): the last one kept on disk if it still has picks left and
+        its last change is recent (Marco, 2026-12-20), else a new one. Drafts kept that cannot be read: a new one."""
+        self.archive, self.draft, self.log = self.library.get('draft_archive'), None, None
+        if self.archive is not None:
+            try:
+                resumed, reason = self.archive.resume()
+            except OSError as error:
+                resumed, reason = None, f'the drafts kept could not be read ({type(error).__name__}: {error})'
+            if resumed is not None:
+                self.draft, self.log = resumed.draft, resumed.log
+                self._names.update(resumed.names)
+                if self.draft.players is not None:
+                    self.players = self.draft.players  # for a NEW DRAFT after it, as if set on the panel
+                with self._lock:
+                    self._resumed = {'pack_number': self.draft.pack_number, 'pick_number': self.draft.pick_number,
+                                     'drafted': len(self.draft.drafted)}
+                self._on_disk(lambda: self.log.record('resumed', drafted=len(self.draft.drafted)))
+            if self.verbose >= 1:
+                print(f'Drafting: {reason}')
+        if self.draft is None:
+            self.draft = self.library['new_draft'](players=self.players)
+
+    def _start_log(self) -> None:
+        """The draft's folder on disk, from its first look on: a drafting entered and left without one leaves none."""
+        if self.log is None and self.archive is not None:
+            self.log = self._on_disk(self.archive.start)
+
+    def _keep(self, event: str | None = None, **details) -> None:
+        """The draft on disk as it is now (mtg_cube_draft PLAN 3.5), with a line in its log for what changed it."""
+        if self.log is None or self.draft is None:
+            return
+        self._on_disk(lambda: self.log.save(self.draft, names=self._names))
+        if event is not None:
+            self._on_disk(lambda: self.log.record(event, **details))
+
+    def _record_look(self, image, details: dict) -> None:
+        """The look in the draft's log: its photograph and what it read (mtg_cube_draft PLAN 3.5)."""
+        if self.log is not None:
+            self._on_disk(lambda: self.log.record_look(image, **details))
+
+    def _on_disk(self, write):
+        """write(), on the disk: what it returns, or None when the disk failed. A failure is said in the log and the
+        drafting goes on, since the draft is still whole in memory."""
+        try:
+            return write()
+        except OSError as error:
+            print(f'Drafting: the draft could not be kept on disk ({type(error).__name__}: {error})')
+            return None
 
     def _show_mat(self) -> None:
         """The picture as the mat lies now, nothing outlined, once its last look is gone from the strip."""
@@ -674,6 +754,7 @@ class DraftService:
         if self.draft is None or change == 0:
             return  # not up, or added to a change already made
         self.players = self.draft.change_players(change)
+        self._keep(event='players', players=self.players)
         self._show_draft()
         if self.verbose >= 1:
             print(f'Drafting: {self.players} player{"" if self.players == 1 else "s"} at the table')
@@ -768,6 +849,7 @@ class DraftService:
         from mtg_cube_draft import paths
         from mtg_cube_draft.runtime import focus_sweep
         from mtg_cube_draft.runtime.card_clips import CardClips
+        from mtg_cube_draft.runtime.draft_log import DraftArchive, card_entry
         from mtg_cube_draft.runtime.draft_state import DraftState
         from mtg_cube_draft.runtime.card_recogniser import CardRecogniser
         from mtg_cube_draft.runtime.hash_database import HashDatabase
@@ -785,5 +867,7 @@ class DraftService:
                 'mat_region': focus_sweep.mat_region, 'centre_region': focus_sweep.centre_region,
                 'parking': ParkingGuide.from_config(geometry), 'pick_engine': PickOrder.from_config(),
                 'card_clips': CardClips.from_config(sample_rate=endpoints.SPEAKER_SAMPLE_RATE),
-                # a new, empty draft at every entering (Marco, 2026-12-20) and at every new draft asked for
-                'new_draft': DraftState.from_config}
+                # an empty draft when the last one is not resumed, and at every new draft asked for
+                'new_draft': DraftState.from_config,
+                # each draft kept on disk, the last one resumed on entering if it is recent (PLAN 3.5)
+                'draft_archive': DraftArchive.from_config(), 'card_entry': card_entry}
