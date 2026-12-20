@@ -462,12 +462,14 @@ class DraftService:
         self._set_state(panel.DRAFT_LOOKING)
         started = time.monotonic()
         image = self.camera.fresh_capture()
-        recognition = self.recogniser.recognise(image)
+        # the cards the draft expects, if the pack is one seen before: a second chance for a card not read
+        expected = self.draft.expected_cards() if self.draft is not None else frozenset()
+        recognition = self.recogniser.recognise(image, candidates=expected)
         if recognition.location.found and not self.focus_over_mat:
             # the first sight of the mat since entering: what was read was at a focus measured without it
             if self._focus_on_mat(recognition.location, image_shape=image.shape):
                 image = self.camera.fresh_capture()
-                recognition = self.recogniser.recognise(image)
+                recognition = self.recogniser.recognise(image, candidates=expected)
         seconds = round(time.monotonic() - started, 1)
         whole = self._mat_whole(recognition.location, image_shape=image.shape)
         self._names.update((card.oracle_id, card.name) for card in recognition.cards)

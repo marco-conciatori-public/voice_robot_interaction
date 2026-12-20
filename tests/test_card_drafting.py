@@ -92,6 +92,7 @@ class FakeRecogniser:
         self.unread_count = unread
         self.located = 0
         self.recognised = 0
+        self.candidates = []  # what each recognise was given
 
     def _found(self):
         return self.found.pop(0) if len(self.found) > 1 else self.found[0]
@@ -100,8 +101,9 @@ class FakeRecogniser:
         self.located += 1
         return FakeLocation(self._found())
 
-    def recognise(self, image):
+    def recognise(self, image, candidates=()):
         self.recognised += 1
+        self.candidates.append(set(candidates))
         found = self._found()
         location = FakeLocation(found)
         cards = [FakeCard(name, 10.0 + 80.0 * index) for index, name in enumerate(self.card_names)] if found else []
@@ -1097,3 +1099,12 @@ def test_the_panel_knows_once_the_draft_has_started():
     assert service.snapshot()['started'] is False
     look_again(service)
     assert service.snapshot()['started'] is True
+
+
+def test_each_look_gives_the_recogniser_the_cards_the_draft_expects():
+    """A second chance at a card it could not read (mtg_cube_draft PLAN 3.3): the pack on the mat again, at least."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
+    look_once(service)
+    look_again(service)
+    assert service.fakes.recogniser.candidates[0] == set()  # nothing seen yet
+    assert service.fakes.recogniser.candidates[-1] == {'oracle Sol Ring', 'oracle Black Lotus'}
