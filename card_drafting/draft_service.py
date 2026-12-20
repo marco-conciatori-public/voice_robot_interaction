@@ -364,6 +364,8 @@ class DraftService:
                 if self.verbose >= 1:
                     print(f'Drafting: parking ended by a look ({shown.move if shown is not None else None})')
                 break
+            # the panel offers the players while parking, and this loop holds the queue: taps waited behind it
+            self._change_players()
             image = self.camera.capture()
             advice = guide.check(image)
             now = time.monotonic()
@@ -600,7 +602,7 @@ class DraftService:
         self.players = self.draft.change_players(change)
         self._show_draft()
         if self.verbose >= 1:
-            print(f'Drafting: {self.players} players at the table')
+            print(f'Drafting: {self.players} player{"" if self.players == 1 else "s"} at the table')
 
     def _show_draft(self) -> None:
         """The draft state's players and whether it has started, for the panel, which reads them on its own thread."""

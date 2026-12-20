@@ -1108,3 +1108,24 @@ def test_each_look_gives_the_recogniser_the_cards_the_draft_expects():
     look_again(service)
     assert service.fakes.recogniser.candidates[0] == set()  # nothing seen yet
     assert service.fakes.recogniser.candidates[-1] == {'oracle Sol Ring', 'oracle Black Lotus'}
+
+
+def test_the_players_tapped_while_parking_show_at_once(capsys):
+    """Marco at the robot: the - tapped while parking kept showing 8, the taps waiting until the parking ended."""
+    shown = []
+
+    def meanwhile(number):
+        if number == 2:
+            for _ in range(8):
+                service.change_players(change=-1)
+        elif number == 3:
+            shown.append(service.snapshot()['players'])
+            service.draft_look()
+
+    service = make_service(parking=FakeParking(moves=['left'], on_check=meanwhile), recogniser=FakeRecogniser(unread=0))
+    service.verbose = 1
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert shown == [1]
+    assert service.fakes.drafts[-1].players == 1
+    assert capsys.readouterr().out.count('Drafting: 1 player at the table') == 1
