@@ -83,6 +83,8 @@ COMMAND_LABELS = {
     panel.CMD_TOGGLE_ROS2: 'ROS2',
     panel.CMD_DRAFT_LOOK: 'Look',
     panel.CMD_DRAFT_NEW: 'New draft',
+    panel.CMD_DRAFT_MORE_PLAYERS: 'Players',
+    panel.CMD_DRAFT_FEWER_PLAYERS: 'Players',
     panel.SUP_CMD_RESTART_MAIN_APP: 'Restart RDK X3 app',
     panel.SUP_CMD_GET_LOG: 'Log',
     panel.SUP_CMD_REBOOT: 'Reboot RDK X3',
@@ -763,6 +765,8 @@ class PanelApp:
         line, names = draft_screen.summary(draft)
         pick = draft_screen.pick(draft)
         position = draft_screen.position(draft)
+        note = draft_screen.note(draft)
+        players = draft_screen.players(draft)
         new_label = self.arm_label(draft_screen.NEW_DRAFT_KEY, draft_screen.NEW_DRAFT_LABEL)
         frame = self.draft_frames.latest()
         if frame is None:
@@ -773,7 +777,7 @@ class PanelApp:
         self.flash = {key: until for key, until in self.flash.items() if until > now}
         if self.popup is not None and now > self.popup[2]:
             self.popup = None
-        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick, position, new_label,
+        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick, position, note, players, new_label,
                self.pressed_key, tuple(sorted(self.flash)), self.popup, self.screen_state())
         if key == self.drawn_key:
             return
@@ -811,8 +815,22 @@ class PanelApp:
                                   action=lambda: self.send(self.app_link, panel.CMD_DRAFT_LOOK)),
                         ui.Button(draft_screen.NEW_DRAFT_KEY, new_draft, new_label, enabled=can_look,
                                   colour=ui.RED if armed else ui.PANEL, action=ask_new_draft)]
-        self.draw_buttons()
         y = look.bottom + mm(4)
+        if players is not None:
+            # until the first look: which pack is due back follows from it (mtg_cube_draft PLAN 3.3)
+            ui.draw_text(surface, self.small_font, 'Players at the table', ui.FACE_DIM, (strip.left, y),
+                         max_width=strip.width)
+            y += self.small_font.get_linesize() // 2 + mm(1)
+            side = min(mm(10), strip.width // 3)
+            row = pygame.Rect(strip.left, y, strip.width, mm(7))
+            self.buttons += [
+                ui.Button(draft_screen.FEWER_PLAYERS_KEY, pygame.Rect(row.left, row.top, side, row.height), '-',
+                          enabled=can_look, action=lambda: self.send(self.app_link, panel.CMD_DRAFT_FEWER_PLAYERS)),
+                ui.Button(draft_screen.MORE_PLAYERS_KEY, pygame.Rect(row.right - side, row.top, side, row.height),
+                          '+', enabled=can_look, action=lambda: self.send(self.app_link, panel.CMD_DRAFT_MORE_PLAYERS))]
+            ui.draw_text(surface, self.medium_font, players, ui.FACE_TEXT, row.center, 'centre', row.width - 2 * side)
+            y = row.bottom + mm(2)
+        self.draw_buttons()
         if position is not None:
             # the pick below belongs to this pack: the table checks the robot is where the draft is
             ui.draw_text(surface, self.font, position, ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
@@ -821,7 +839,13 @@ class PanelApp:
         if pick is not None:
             text, colour, large = pick
             # the name as large as the strip holds it whole: the big font is about ten letters a line in landscape
-            choices = [(self.big_font, 3), (self.medium_font, 3), (self.font, 4)] if large else [(self.font, 3)]
+            choices = [(self.big_font, 3), (self.medium_font, 3), (self.font, 4)]
+            if not large:
+                # a doubt runs to a few sentences: as many lines as fit above NEW DRAFT and the note under it, in
+                # the small type if the usual one cannot hold it whole
+                noted = len(ui.wrap_text(self.small_font, note, strip.width)) if note else 0
+                room = new_draft.top - mm(1) - y - noted * self.small_font.get_linesize() - mm(1)
+                choices = [(font, max(1, room // font.get_linesize())) for font in (self.font, self.small_font)]
             font, lines = draft_screen.wrap_in_largest(choices, text, strip.width)
             y += font.get_linesize() // 2 - self.small_font.get_linesize() // 2  # draw_text's y is a line's middle
             for text_line in lines:
@@ -829,14 +853,21 @@ class PanelApp:
                 y += font.get_linesize()
             y += mm(2)
             picked = text if large else None
-        if line:
-            for text in ui.wrap_text(self.small_font, line, strip.width, max_lines=2):
+        if note is not None:
+            for text in ui.wrap_text(self.small_font, note, strip.width, max_lines=2):
+                ui.draw_text(surface, self.small_font, text, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
+                y += self.small_font.get_linesize()
+            y += mm(1)
+        if line and y + self.small_font.get_linesize() <= new_draft.top - mm(1):
+            for text in draft_screen.wrap_parts(self.small_font, line.split(' · '), strip.width, max_lines=2):
                 ui.draw_text(surface, self.small_font, text, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
                 y += self.small_font.get_linesize()
             y += mm(1)
         line_height = self.small_font.get_linesize()
         for index, name in enumerate(names):
-            if y + 2 * line_height > new_draft.top - mm(1) and index < len(names) - 1:
+            if y + line_height // 2 > new_draft.top - mm(1):
+                break  # not even the count of the rest fits
+            if y + line_height + line_height // 2 > new_draft.top - mm(1) and index < len(names) - 1:
                 ui.draw_text(surface, self.small_font, f'+ {len(names) - index} more', ui.FACE_DIM,
                              (strip.left, y), max_width=strip.width)
                 break

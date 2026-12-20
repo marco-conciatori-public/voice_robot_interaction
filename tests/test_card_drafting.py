@@ -172,6 +172,8 @@ class FakeClips:
     """mtg_cube_draft's CardClips: the PCM recorded for each oracle id; a card without one has no clip yet."""
 
     CANNOT_READ = 'cannot_read'
+    CHECK_PACK = 'check_pack'
+    ALREADY_PICKED = 'already_picked'
 
     def __init__(self, clips=None, unusable=(), notices=None):
         self.clips = clips if clips is not None else {'oracle Black Lotus': b'I pick Black Lotus.'}
@@ -214,14 +216,16 @@ def focus_memory(tmp_path):
 
 
 def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0, steady=0.0,
-                 pick_engine=None, clips=None, speaker=True):
-    """speaker: whether the service has one to say its picks with; what it said is in service.fakes.said."""
+                 pick_engine=None, clips=None, speaker=True, pack_size=None):
+    """speaker: whether the service has one to say its picks with; what it said is in service.fakes.said.
+    pack_size: of the draft state; by default the recogniser's first pack is a full one, so that it is no doubt."""
     camera = camera if camera is not None else FakeCamera()
     pick_engine = pick_engine if pick_engine is not None else FakePickEngine()
     recogniser = recogniser if recogniser is not None else FakeRecogniser()
     parking = parking if parking is not None else FakeParking()
     clips = clips if clips is not None else FakeClips()
     drafts = []  # the draft state of each entering, the real one: its rules are what the service's looks follow
+    pack_size = pack_size or len(recogniser.card_names) + recogniser.unread_count or 15
     sweep = FakeSweep()
     said = []
 
@@ -231,7 +235,8 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
         return {'recogniser': recogniser, 'geometry': SHEET, 'focus_sweep': sweep,
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
                 'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking, 'pick_engine': pick_engine,
-                'card_clips': clips, 'new_draft': lambda: new_draft(drafts)}
+                'card_clips': clips,
+                'new_draft': lambda players=None: new_draft(drafts, pack_size=pack_size, players=players)}
 
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
                            camera_factory=lambda parameters: camera, library_loader=loader,
@@ -242,13 +247,13 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
     return service
 
 
-def new_draft(drafts):
+def new_draft(drafts, pack_size, players):
     """mtg_cube_draft's DraftState, from the submodule, as the library's new_draft makes one at every entering and
-    every new draft asked for."""
+    every new draft asked for: at the players the table set, or the config's eight."""
     if draft_service.LIBRARY_FOLDER not in sys.path:
         sys.path.insert(0, draft_service.LIBRARY_FOLDER)
     from mtg_cube_draft.runtime.draft_state import DraftState
-    drafts.append(DraftState(pack_size=15))
+    drafts.append(DraftState(pack_size=pack_size, players=players or 8))
     return drafts[-1]
 
 
@@ -283,7 +288,8 @@ def test_entering_takes_the_camera_sets_the_focus_over_the_mat_and_gets_ready():
     run_queued(service)
 
     draft = service.snapshot()
-    assert draft == {'state': panel.DRAFT_READY, 'error': None, 'look_count': 0, 'last_look': None, 'parking': None}
+    assert draft == {'state': panel.DRAFT_READY, 'error': None, 'look_count': 0, 'last_look': None, 'parking': None,
+                     'players': 8, 'started': False}
     assert usb.calls == ['reserve']
     assert service.fakes.camera.opened and service.fakes.camera.focus == 250
     assert service.fakes.sweep.regions == [(100, 100, 800, 600)]
@@ -465,7 +471,7 @@ def test_entering_again_after_a_failure_starts_afresh():
     run_queued(service)
     service.set_draft_mode(active=True)
     assert service.snapshot() == {'state': panel.DRAFT_STARTING, 'error': None, 'look_count': 0, 'last_look': None,
-                                  'parking': None}
+                                  'parking': None, 'players': None, 'started': False}
 
 
 def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(monkeypatch):
@@ -772,10 +778,11 @@ def test_a_look_that_reads_every_card_picks_one():
     look = look_once(service)
     assert look['pick'] == 'Black Lotus' and look['mat_whole']
     assert service.snapshot()['state'] == panel.DRAFT_READY
-    # two cards of a fifteen card pack: the first pack's fourteenth pick, with nothing drafted yet
-    assert (look['pack_number'], look['pick_number']) == (1, 14)
+    # a full pack, at the test's two cards: the first pick, with nothing drafted yet
+    assert (look['pack_number'], look['pick_number']) == (1, 1)
+    assert not look['taken'] and look['doubt'] is None and not look['confirmed']
     assert service.fakes.pick_engine.calls == [
-        {'pack': ['oracle Sol Ring', 'oracle Black Lotus'], 'pool': [], 'pack_number': 1, 'pick_number': 14}]
+        {'pack': ['oracle Sol Ring', 'oracle Black Lotus'], 'pool': [], 'pack_number': 1, 'pick_number': 1}]
 
 
 def test_no_pick_while_a_card_could_not_be_read():
@@ -902,17 +909,17 @@ def test_the_pick_joins_the_pool_when_the_next_pack_is_looked_at():
     """mtg_cube_draft PLAN 3.1: the pick engine weighs each pack against what the robot has drafted."""
     service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet'), unread=0))
     look_once(service)
-    look = look_again(service, cards=('Sol Ring', 'Mox Jet'))
-    assert (look['pack_number'], look['pick_number']) == (1, 14)
+    look = look_again(service, cards=('Time Walk', 'Ancestral Recall'))
+    assert (look['pack_number'], look['pick_number']) == (1, 2)
     assert service.fakes.pick_engine.calls[-1]['pool'] == ['oracle Black Lotus']
-    assert service.fakes.drafts[-1].drafted == ['oracle Black Lotus', 'oracle Sol Ring']
+    assert service.fakes.drafts[-1].drafted == ['oracle Black Lotus', 'oracle Time Walk']
 
 
 def test_the_same_pack_looked_at_again_is_not_picked_twice():
     service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=0))
     first = look_once(service)
     again = look_again(service)
-    assert (first['pick_number'], again['pick_number']) == (14, 14)
+    assert (first['pick_number'], again['pick_number']) == (1, 1)
     assert [call['pool'] for call in service.fakes.pick_engine.calls] == [[], []]
     assert service.fakes.drafts[-1].drafted == ['oracle Black Lotus']
 
@@ -921,9 +928,9 @@ def test_an_unreadable_card_counts_in_the_pack_and_the_pick_comes_once_it_is_rea
     """Fixed and looked at again, it is the same pack: the pick it then makes is the pack's only one."""
     service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring',), unread=1))
     refused = look_once(service)
-    assert refused['pick'] is None and refused['pick_number'] == 14
+    assert refused['pick'] is None and refused['pick_number'] == 1
     fixed = look_again(service, cards=('Sol Ring', 'Black Lotus'), unread=0)
-    assert fixed['pick'] == 'Black Lotus' and fixed['pick_number'] == 14
+    assert fixed['pick'] == 'Black Lotus' and fixed['pick_number'] == 1
     assert service.fakes.drafts[-1].drafted == ['oracle Black Lotus']
 
 
@@ -941,9 +948,8 @@ def test_entering_again_starts_an_empty_draft():
     look_once(service)
     service.set_draft_mode(active=False)
     run_queued(service)
-    service.fakes.recogniser.card_names = ['Sol Ring']
     look = look_once(service)
-    assert (look['pack_number'], look['pick_number']) == (1, 15)
+    assert (look['pack_number'], look['pick_number']) == (1, 1) and not look['taken']  # a pack new to this draft
     assert service.fakes.pick_engine.calls[-1]['pool'] == []
     assert len(service.fakes.drafts) == 2
 
@@ -953,11 +959,11 @@ def test_the_log_says_where_the_look_falls_in_the_draft(capsys):
     service.verbose = 1
     look_once(service)
     look_again(service)
-    look_again(service, cards=('Sol Ring',))
+    look_again(service, cards=('Mox Jet',))
     out = capsys.readouterr().out
-    assert 'pack 1 pick 14, 0 drafted, pick: Black Lotus' in out
-    assert 'pack 1 pick 14 again, 0 drafted' in out
-    assert 'pack 1 pick 15, 1 drafted, pick: Sol Ring' in out
+    assert 'pack 1 pick 1, 0 drafted, pick: Black Lotus' in out
+    assert 'pack 1 pick 1 again, 0 drafted' in out
+    assert 'pack 1 pick 2, 1 drafted, pick: Mox Jet' in out
 
 
 def test_a_new_draft_empties_the_pool_and_the_next_look_is_pack_1(capsys):
@@ -965,7 +971,7 @@ def test_a_new_draft_empties_the_pool_and_the_next_look_is_pack_1(capsys):
     service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet'), unread=0))
     service.verbose = 1
     look_once(service)
-    look_again(service, cards=('Sol Ring', 'Mox Jet'))
+    look_again(service, cards=('Time Walk', 'Ancestral Recall'))
     before = service.frame()
 
     service.new_draft()
@@ -975,8 +981,8 @@ def test_a_new_draft_empties_the_pool_and_the_next_look_is_pack_1(capsys):
     assert snapshot['state'] == panel.DRAFT_READY and snapshot['last_look'] is None  # its pick gone from the panel
     assert service.frame() is not before  # the mat as it lies now, nothing outlined
     assert 'a new draft, asked from the panel (2 cards drafted in the last one)' in capsys.readouterr().out
-    look = look_again(service, cards=('Sol Ring',))
-    assert (look['pack_number'], look['pick_number']) == (1, 15)
+    look = look_again(service, cards=('Sol Ring', 'Black Lotus', 'Mox Jet'))
+    assert (look['pack_number'], look['pick_number'], look['doubt']) == (1, 1, None)  # cards it saw: a new draft
     assert service.fakes.pick_engine.calls[-1]['pool'] == []
 
 
@@ -996,3 +1002,98 @@ def test_a_new_draft_outside_the_drafting_does_nothing():
     service = make_service()
     service.new_draft()
     assert service._requests.empty()
+
+
+# ---------------------------------------------------------------------------------------------- the checks
+
+
+def test_a_look_in_doubt_picks_nothing_says_why_and_outlines_the_card_in_question(capsys):
+    """mtg_cube_draft PLAN 3.3: the card the robot took from the last pack is in this one, so one read is wrong."""
+    first_pack = ('Sol Ring', 'Black Lotus', 'Mox Jet', 'Mox Pearl')
+    service = make_service(recogniser=FakeRecogniser(cards=first_pack, unread=0),
+                           clips=FakeClips(notices={'check_pack': b'check'}))
+    service.verbose = 1
+    look_once(service)
+
+    look = look_again(service, cards=('Time Walk', 'Ancestral Recall', 'Black Lotus'))
+
+    assert look['pick'] is None and look['doubt'] == 'The card in red is already in my pool.'
+    assert (look['pack_number'], look['pick_number'], look['confirmed']) == (None, None, False)
+    assert service.fakes.said[-1] == b'check'
+    assert len(service.fakes.pick_engine.calls) == 1  # the first look's only
+    assert 'in doubt (said): The card in red is already in my pool.' in capsys.readouterr().out
+    image = decoded(service.frame())
+    px_per_mm = service.frame_width / SHEET.width_mm
+
+    def colour(x_mm):
+        return image[round(64.0 * px_per_mm), round(x_mm * px_per_mm)].astype(int)
+
+    blue, green, red = colour(170.0)  # Black Lotus, third from the left: in question, red
+    assert red > green + 60 and red > blue + 60
+    blue, green, red = colour(10.0)  # Time Walk: read, green
+    assert green > red + 60 and green > blue + 60
+
+
+def test_the_same_doubt_again_is_confirmed_and_the_draft_goes_on(capsys):
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet'), unread=0))
+    service.verbose = 1
+    look_once(service)
+    doubted = look_again(service, cards=('Time Walk',))
+    assert doubted['doubt'] == 'I count 1 card, I expected 2.' and doubted['pick'] is None
+
+    look = look_again(service)
+
+    assert look['pick'] == 'Time Walk' and look['confirmed'] and look['doubt'] == doubted['doubt']
+    assert (look['pack_number'], look['pick_number']) == (1, 3)
+    assert service.fakes.pick_engine.calls[-1]['pool'] == ['oracle Black Lotus']
+    assert 'confirmed at the table: I count 1 card, I expected 2.' in capsys.readouterr().out
+
+
+def test_looking_again_after_the_pick_was_taken_out_says_so_and_picks_nothing_more(capsys):
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet'), unread=0),
+                           clips=FakeClips(notices={'already_picked': b'already'}))
+    service.verbose = 1
+    look_once(service)
+
+    look = look_again(service, cards=('Sol Ring', 'Mox Jet'))
+
+    assert look['pick'] == 'Black Lotus' and look['taken'] and look['doubt'] is None
+    assert (look['pack_number'], look['pick_number']) == (1, 1)
+    assert service.fakes.said[-1] == b'already' and len(service.fakes.pick_engine.calls) == 1
+    assert 'pick already taken out: Black Lotus (said)' in capsys.readouterr().out
+    assert service.fakes.drafts[-1].drafted == ['oracle Black Lotus']
+
+
+def test_the_players_change_by_one_and_are_kept_for_the_drafts_after(capsys):
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    service.verbose = 1
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    service.change_players(change=-1)
+    service.change_players(change=-1)  # a quick second tap: added to the first
+    run_queued(service)
+    assert service.snapshot()['players'] == 6 and 'Drafting: 6 players at the table' in capsys.readouterr().out
+    service.new_draft()
+    run_queued(service)
+    assert service.snapshot()['players'] == 6
+    service.set_draft_mode(active=False)
+    run_queued(service)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.snapshot()['players'] == 6 and service.fakes.drafts[-1].players == 6
+
+
+def test_the_players_outside_the_drafting_change_nothing():
+    service = make_service()
+    service.change_players(change=1)
+    assert service._requests.empty()
+
+
+def test_the_panel_knows_once_the_draft_has_started():
+    """It offers the players until the first look is placed."""
+    service = make_service(recogniser=FakeRecogniser(unread=0))
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    assert service.snapshot()['started'] is False
+    look_again(service)
+    assert service.snapshot()['started'] is True

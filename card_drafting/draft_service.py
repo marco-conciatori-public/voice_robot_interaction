@@ -44,6 +44,12 @@ pick engine weighs the pack against that pool, and the panel shows the pack and 
 each time the sub-mode is entered (Marco, 2026-12-20), until PLAN 3.5 keeps it on disk, and when the panel's NEW
 DRAFT is tapped twice (PLAN 3.2, robot_link drafting.CMD_DRAFT_NEW through the RDK X3).
 
+The draft state also checks each look by its cards (PLAN 3.3): the cube is singleton, so the cards say which pack it
+is, and with the players at the table known (the panel's - and +, until the first look) which pack is due. What
+does not add up is a doubt: no pick, the cards in question outlined in red, the reason on the panel and a notice said;
+the same look again confirms it and the draft goes on. LOOK again after the pick was taken out of the pack is no
+second pick: it says so instead. The number of players is kept for the drafts after, until the app restarts.
+
 The pick is also said out loud (mtg_cube_draft PLAN 2.4, DESIGN 7), with the clip recorded ahead for its card on the
 PC and copied to the submodule's data/voice/cards (docs/jetson_setup.md): queued for the speaker on the RDK X3 like
 every other thing the robot says, after the picture is out. A pick with no clip yet is shown and not said, so the
@@ -75,6 +81,7 @@ _START = 'start'
 _STOP = 'stop'
 _LOOK = 'look'
 _NEW = 'new draft'
+_PLAYERS = 'players'
 
 _READ_COLOUR = (60, 200, 60)  # BGR
 _UNREAD_COLOUR = (40, 40, 230)
@@ -180,6 +187,10 @@ class DraftService:
         self.library = None
         self.recogniser = None
         self.draft = None  # the library's DraftState: new at every entering, and at every new draft asked for
+        self.players = None  # the players the table set on the panel, for the drafts after too; None: the config's
+        self._players_change = 0  # taps not handled yet
+        self._draft_shown = {'players': None, 'started': False}  # the draft state's, for the panel
+        self._names = {}  # card names by oracle id, for a pick named after its card has left the mat
         self.focus = None
         self.focus_over_mat = False
 
@@ -218,6 +229,15 @@ class DraftService:
                 return
         self._requests.put(_NEW)
 
+    def change_players(self, change) -> None:
+        """robot_link.drafting.CMD_DRAFT_PLAYERS: one player more or fewer at the table (mtg_cube_draft PLAN 3.3).
+        Queued like a look, so that only this service's thread touches the draft; taps quicker than that add up."""
+        with self._lock:
+            if not self._wanted:
+                return
+            self._players_change += int(change)
+        self._requests.put(_PLAYERS)
+
     # ------------------------------------------------------------------ what the panel reads
 
     @property
@@ -231,6 +251,7 @@ class DraftService:
             if self._state is None:
                 return None
             return {'state': self._state, 'error': self._error, 'look_count': self._look_count,
+                    'players': self._draft_shown['players'], 'started': self._draft_shown['started'],
                     'last_look': dict(self._last_look) if self._last_look is not None else None,
                     'parking': dict(self._parking) if self._parking is not None else None}
 
@@ -262,6 +283,8 @@ class DraftService:
                 self._look()
             elif request == _NEW:
                 self._new_draft()
+            elif request == _PLAYERS:
+                self._change_players()
         except Exception as e:
             thread_health.report_exception(exception=e, message=f'Drafting: {request} failed')
             self._fail(f'{type(e).__name__}: {e}')
@@ -278,7 +301,8 @@ class DraftService:
                 print('Drafting: the app camera did not let the device go in time')
         self.library = self.library_loader()
         self.recogniser = self.library['recogniser']
-        self.draft = self.library['new_draft']()
+        self.draft = self.library['new_draft'](players=self.players)
+        self._show_draft()
         clips = self.library.get('card_clips')
         if clips is not None and self.verbose >= 1:
             print(f'Drafting: {len(clips)} card clips to say the picks with')
@@ -422,6 +446,7 @@ class DraftService:
             self.usb_camera.release()
         self._reserved = False
         self.recogniser = self.library = self.draft = None
+        self._show_draft()
         with self._lock:
             self._state, self._error, self._frame, self._look_pending = None, None, None, False
             self._parking = None
@@ -445,25 +470,40 @@ class DraftService:
                 recognition = self.recogniser.recognise(image)
         seconds = round(time.monotonic() - started, 1)
         whole = self._mat_whole(recognition.location, image_shape=image.shape)
+        self._names.update((card.oracle_id, card.name) for card in recognition.cards)
         position = self._place(recognition) if whole else None
-        pick = self._pick(recognition, position) if whole else None
-        if position is not None:
+        # in doubt, nothing is placed and nothing picked until the same look again; taken, the pick stands
+        doubt = position.doubt if position is not None and not position.placed else None
+        taken = position.taken if position is not None and position.placed else None
+        pick = self._pick(recognition, position) if whole and (position is None or position.to_pick) else None
+        if position is not None and position.to_pick:
             self.draft.choose(pick.oracle_id if pick is not None else None)
+        placed = position is not None and position.placed
         look = {
             'mat_found': bool(recognition.location.found),
             'mat_whole': whole,
             'cards': [card.name for card in reading_order(recognition)],
             'unreadable': len(recognition.unread),
             'seconds': seconds,
-            'pick': pick.name if pick is not None else None,
-            'pack_number': position.pack_number if position is not None else None,
-            'pick_number': position.pick_number if position is not None else None,
+            'pick': pick.name if pick is not None else self._names.get(taken),
+            'taken': taken is not None,
+            'doubt': position.doubt.text if position is not None and position.doubt is not None else None,
+            'confirmed': bool(position is not None and position.confirmed),
+            'pack_number': position.pack_number if placed else None,
+            'pick_number': position.pick_number if placed else None,
         }
+        doubted = [card for card in recognition.cards if doubt is not None and card.oracle_id in doubt.suspects]
         self._publish_frame(image, location=recognition.location, cards=recognition.cards, unread=recognition.unread,
-                            pick=pick)
+                            pick=pick, doubted=doubted)
+        self._show_draft()
         refused = pick is None and whole and bool(recognition.unread)
         if pick is not None:
             said = self._say(pick.name, clip=lambda clips: clips.pcm(pick.oracle_id))
+        elif doubt is not None:
+            said = self._say('that the pack is in doubt', clip=lambda clips: clips.notice_pcm(clips.CHECK_PACK))
+        elif taken is not None:
+            said = self._say('that the pick was taken out already',
+                             clip=lambda clips: clips.notice_pcm(clips.ALREADY_PICKED))
         elif refused:
             said = self._say('that a card cannot be read', clip=lambda clips: clips.notice_pcm(clips.CANNOT_READ))
         else:
@@ -473,14 +513,17 @@ class DraftService:
             self._look_count += 1
         if self.verbose >= 1:
             lost = '' if look['mat_found'] else ', mat not found'
-            placed = '' if position is None else (
+            where = '' if not placed else (
                 f', pack {position.pack_number} pick {position.pick_number}{" again" if position.again else ""}, '
                 f'{len(position.pool)} drafted')
             spoken = 'said' if said else 'not said'
             chosen = f', pick: {pick.name} ({spoken})' if pick is not None else ''
-            chosen = f', no pick ({spoken})' if refused else chosen
+            chosen = f', no pick ({spoken})' if refused and doubt is None else chosen
+            chosen = f', in doubt ({spoken}): {doubt.text}' if doubt is not None else chosen
+            chosen = f', pick already taken out: {look["pick"]} ({spoken})' if taken is not None else chosen
+            checked = f', confirmed at the table: {position.doubt.text}' if placed and position.confirmed else ''
             print(f'Drafting: look {self._look_count}: {len(look["cards"])} cards, {look["unreadable"]} unreadable, '
-                  f'{look["seconds"]} s{lost}{placed}{chosen}')
+                  f'{look["seconds"]} s{lost}{where}{chosen}{checked}')
         if whole:
             self._set_state(panel.DRAFT_READY)
             return
@@ -496,7 +539,7 @@ class DraftService:
         count = len(recognition.cards) + len(recognition.unread)
         if self.draft is None or count == 0:
             return None
-        return self.draft.see(count)
+        return self.draft.see(cards=[card.oracle_id for card in recognition.cards], unread=len(recognition.unread))
 
     def _pick(self, recognition, position):
         """The card of the look to take, or None: none read, or one it could not read, which might be the best of them
@@ -535,7 +578,8 @@ class DraftService:
         if self.draft is None:
             return  # not up: entering starts a new draft anyway
         drafted = len(self.draft.drafted)
-        self.draft = self.library['new_draft']()
+        self.draft = self.library['new_draft'](players=self.players)
+        self._show_draft()
         with self._lock:
             self._last_look = None
             ready = self._state == panel.DRAFT_READY
@@ -544,6 +588,25 @@ class DraftService:
             self._publish_frame(image, location=self.recogniser.locate(image))
         if self.verbose >= 1:
             print(f'Drafting: a new draft, asked from the panel ({drafted} cards drafted in the last one)')
+
+    def _change_players(self) -> None:
+        """The players asked for (mtg_cube_draft PLAN 3.3), kept for the drafts after too."""
+        with self._lock:
+            change, self._players_change = self._players_change, 0
+        if self.draft is None or change == 0:
+            return  # not up, or added to a change already made
+        self.players = self.draft.change_players(change)
+        self._show_draft()
+        if self.verbose >= 1:
+            print(f'Drafting: {self.players} players at the table')
+
+    def _show_draft(self) -> None:
+        """The draft state's players and whether it has started, for the panel, which reads them on its own thread."""
+        shown = {'players': None, 'started': False}
+        if self.draft is not None:
+            shown = {'players': self.draft.players, 'started': self.draft.started}
+        with self._lock:
+            self._draft_shown = shown
 
     def _mat_whole(self, location, image_shape) -> bool:
         """Whether the mat's printed field, where the cards go, lies whole in the frame. Not the parking's own test,
@@ -569,9 +632,10 @@ class DraftService:
         with self._lock:
             return self._wanted
 
-    def _publish_frame(self, image, location, cards=(), unread=(), pick=None) -> None:
+    def _publish_frame(self, image, location, cards=(), unread=(), pick=None, doubted=()) -> None:
         """A still for the panel: the mat seen from above, frame_width across the sheet, with the cards outlined,
-        green those read, red those not, and the pick (one of cards) thick in its own colour. The capture as it is,
+        green those read, red those not and those in doubt (of cards, thicker), and the pick (one of cards) thick
+        in its own colour. The capture as it is,
         shrunk, when the mat was not found: what the camera sees is what is worth seeing then."""
         if location is not None and location.found:
             geometry = self.library['geometry']
@@ -579,7 +643,8 @@ class DraftService:
                                         height_mm=geometry.height_mm, width=self.frame_width)
             thin = max(2, round(small.shape[1] / 400))
             # the pick's outline is found at a glance across the table, the others are only checked from close by
-            outlines = [(card, _READ_COLOUR, thin) for card in cards if card is not pick]
+            outlines = [(card, _READ_COLOUR, thin) for card in cards if card is not pick and card not in doubted]
+            outlines += [(card, _UNREAD_COLOUR, 2 * thin) for card in doubted]
             outlines += [(card, _UNREAD_COLOUR, thin) for card in unread]
             if pick is not None:
                 outlines.append((pick, _PICK_COLOUR, 3 * thin))

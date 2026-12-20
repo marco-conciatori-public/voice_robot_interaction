@@ -27,6 +27,8 @@ MAT_ASPECT = math.sqrt(2)
 LOOK_KEY = 'draft_look'
 NEW_DRAFT_KEY = 'draft_new'
 NEW_DRAFT_LABEL = 'NEW DRAFT'
+FEWER_PLAYERS_KEY = 'draft_fewer_players'
+MORE_PLAYERS_KEY = 'draft_more_players'
 PICK_COLOUR = panel.PICK_COLOUR
 
 
@@ -83,11 +85,17 @@ def summary(draft) -> tuple:
     if not look.get('mat_found'):
         return f'mat not found · {look.get("seconds", 0):.1f} s', []
     cards = list(look.get('cards') or [])
+    # in doubt, the red outlines on the picture are what to look at: the list would only push the reason off
+    listed = [] if look.get('doubt') and not look.get('confirmed') else cards
     words = [f'{len(cards)} card{"" if len(cards) == 1 else "s"}']
     if look.get('unreadable'):
         words.append(f'{look["unreadable"]} unreadable')
     words.append(f'{look.get("seconds", 0):.1f} s')
-    return ' · '.join(words), cards
+    if draft.get('started') and 'players' in draft:
+        # set before the first look and checked by every pack back since (mtg_cube_draft PLAN 3.3)
+        count = draft.get('players')
+        words.append(f'{count} player{"" if count == 1 else "s"}' if count else 'players not known')
+    return ' · '.join(words), listed
 
 
 def pick(draft):
@@ -102,6 +110,9 @@ def pick(draft):
     look = draft.get('last_look')
     if not isinstance(look, dict):
         return None
+    if look.get('doubt') and not look.get('confirmed'):
+        # mtg_cube_draft PLAN 3.3: what does not add up, its cards outlined in red; the same look again goes on
+        return look['doubt'], ui.RED, False
     if look.get('pick'):
         return look['pick'], PICK_COLOUR, True
     unreadable = look.get('unreadable') or 0
@@ -109,6 +120,34 @@ def pick(draft):
         cards = 'the card' if unreadable == 1 else f'the {unreadable} cards'
         return f'No pick: cannot read {cards} in red', ui.RED, False
     return None
+
+
+def note(draft):
+    """A small line under the pick, None when there is nothing to add: the pick was taken out of this pack already
+    (LOOK again before the pack went on), or the look is in doubt (what to do), or was and is placed since the same
+    look came again. Only while ready, as the pick."""
+    if not isinstance(draft, dict) or draft.get('state') != panel.DRAFT_READY:
+        return None
+    look = draft.get('last_look')
+    if not isinstance(look, dict):
+        return None
+    if look.get('taken') and look.get('pick'):
+        return 'Already taken out of this pack: pass it on.'
+    if look.get('doubt'):
+        return 'Checked at the table: going on.' if look.get('confirmed') else 'Check, then LOOK.'
+    return None
+
+
+def players(draft):
+    """The players at the table, as the strip's - and + show them, while the draft can still be told: until its first
+    look is placed (mtg_cube_draft PLAN 3.3), from a Jetson that says so. '?' while not known; None when not offered.
+    After the first look a pack back at another number of picks puts it right, once the table has checked."""
+    if not isinstance(draft, dict) or draft.get('started') is not False:
+        return None
+    if draft.get('state') not in (panel.DRAFT_READY, panel.DRAFT_PARKING):
+        return None
+    count = draft.get('players')
+    return str(count) if count else '?'
 
 
 def position(draft):
@@ -120,6 +159,18 @@ def position(draft):
     if not isinstance(look, dict) or not look.get('pack_number') or not look.get('pick_number'):
         return None
     return f'Pack {look["pack_number"]} · pick {look["pick_number"]}'
+
+
+def wrap_parts(font, parts, max_width: int, max_lines: int = 2) -> list:
+    """parts joined by ' · ' on at most max_lines lines of max_width, broken only between two of them, so that '8
+    players' stays whole; the last line cut if it must be."""
+    lines = []
+    for part in parts:
+        if lines and (font.size(f'{lines[-1]} · {part}')[0] <= max_width or len(lines) == max_lines):
+            lines[-1] = f'{lines[-1]} · {part}'
+        else:
+            lines.append(part)
+    return [ui.fit_text(font, line, max_width) for line in lines]
 
 
 def wrap_in_largest(choices, text: str, max_width: int) -> tuple:

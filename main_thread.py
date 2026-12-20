@@ -71,6 +71,7 @@ def main_thread(**kwargs):
         drafting.CMD_SET_DRAFT_MODE: draft_service.set_draft_mode,
         drafting.CMD_DRAFT_LOOK: draft_service.draft_look,
         drafting.CMD_DRAFT_NEW: draft_service.new_draft,
+        drafting.CMD_DRAFT_PLAYERS: draft_service.change_players,
     }
 
     # The Google voice interaction (microphone -> Google AI reasoning -> TTS -> speaker playback) is gated behind

@@ -30,6 +30,23 @@ PICKED = dict(READY, last_look={'mat_found': True, 'mat_whole': True, 'cards': [
                                 'pick_number': 14})
 REFUSED = dict(READY, last_look={'mat_found': True, 'mat_whole': True, 'cards': ['Sol Ring'], 'unreadable': 2,
                                  'seconds': 4.2, 'pick': None})
+# mtg_cube_draft PLAN 3.3: the players until the first look, then the draft state's doubts and a pick taken already
+NOT_STARTED = dict(READY, last_look=None, players=8, started=False)
+LONG_DOUBT = ('The card in red is already in my pool. The card in red was in another pack. '
+              'I count 12 cards, I expected 14.')
+DOUBTED = dict(READY, players=8, started=True, last_look={
+    'mat_found': True, 'mat_whole': True, 'cards': ['Sol Ring', 'Black Lotus'], 'unreadable': 0, 'seconds': 4.2,
+    'pick': None, 'taken': False, 'doubt': LONG_DOUBT, 'confirmed': False, 'pack_number': None, 'pick_number': None})
+FIRST_DOUBTED = dict(NOT_STARTED, last_look=dict(DOUBTED['last_look'], cards=[f'Card {index}' for index in range(11)],
+                                                 doubt='I count 11 cards, a new pack has 15.'))
+FIFTEEN = ['Exhume', 'Tinker', 'Brainstorm', 'Pyrokinesis', 'Necromancy', 'Pentad Prism', 'Urborg, Tomb of Yawgmoth',
+           'Aether Spellbomb', 'Squee, Goblin Nabob', 'Flash', 'Tropical Island', 'Firebolt', 'Demonic Tutor',
+           'Sol Ring', 'Entomb']
+TAKEN = dict(PICKED, players=8, started=True, last_look=dict(PICKED['last_look'], cards=FIFTEEN[:14], pick='Sol Ring',
+                                                             taken=True))
+CONFIRMED = dict(PICKED, players=8, started=True, last_look=dict(PICKED['last_look'], cards=FIFTEEN,
+                                                                 doubt='I count 13 cards, I expected 14.',
+                                                                 confirmed=True))
 
 
 def mm(value):
@@ -194,7 +211,8 @@ def test_look_while_parking_asks_the_rdk_x3_too():
 
 
 @pytest.mark.parametrize('rotation', [90, 0])
-@pytest.mark.parametrize('draft', [READY, PARKING, PICKED, REFUSED])
+@pytest.mark.parametrize('draft', [READY, PARKING, PICKED, REFUSED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN,
+                                   CONFIRMED])
 def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation, draft):
     """Seen on the robot: the title in the big font did not fit the landscape strip and was cut to "DRAFT...". The
     names of real cards can be long; those are allowed to be cut, nothing else, the parking's longest instruction
@@ -352,3 +370,87 @@ def test_the_screen_is_drawn_again_when_the_pick_changes():
         PICKED, last_look=dict(PICKED['last_look'], pick='Sol Ring'))))
     app.draw()
     assert presented == [1]
+
+
+# ---------------------------------------------------------------------------------------------- the checks (PLAN 3.3)
+
+
+def test_until_the_first_look_the_strip_offers_the_players():
+    app = drafting_app(draft=NOT_STARTED)
+    drawn = drawn_texts(app)
+    assert ('Players at the table', tuple(ui.FACE_DIM)) in drawn and ('8', tuple(ui.FACE_TEXT)) in drawn
+    tap(app, buttons(app)[draft_screen.MORE_PLAYERS_KEY].rect.center)
+    app.draw()
+    tap(app, buttons(app)[draft_screen.FEWER_PLAYERS_KEY].rect.center)
+    assert app.app_link.sent == [(panel.CMD_DRAFT_MORE_PLAYERS, None), (panel.CMD_DRAFT_FEWER_PLAYERS, None)]
+
+
+@pytest.mark.parametrize('draft', [
+    dict(NOT_STARTED, started=True),  # after the first look a pack back at another count puts it right
+    READY,  # a Jetson that does not say whether the draft has started
+    dict(NOT_STARTED, state=panel.DRAFT_LOOKING),
+])
+def test_no_players_once_the_draft_has_started_or_when_it_cannot_take_them(draft):
+    app = drafting_app(draft=draft)
+    app.draw()
+    assert draft_screen.MORE_PLAYERS_KEY not in buttons(app) and draft_screen.FEWER_PLAYERS_KEY not in buttons(app)
+
+
+def test_players_not_known_show_as_a_question_mark():
+    assert draft_screen.players(dict(NOT_STARTED, players=None)) == '?'
+    assert draft_screen.players(dict(NOT_STARTED, state=panel.DRAFT_PARKING)) == '8'
+
+
+def test_a_look_in_doubt_says_why_in_red_and_what_to_do_and_hides_the_list():
+    assert draft_screen.pick(DOUBTED) == (LONG_DOUBT, ui.RED, False)
+    assert draft_screen.note(DOUBTED) == 'Check, then LOOK.'
+    assert draft_screen.summary(DOUBTED) == ('2 cards · 4.2 s · 8 players', [])
+
+
+def test_a_pick_taken_out_already_or_a_doubt_checked_says_so_under_the_pick():
+    assert draft_screen.pick(TAKEN) == ('Sol Ring', draft_screen.PICK_COLOUR, True)
+    assert draft_screen.note(TAKEN) == 'Already taken out of this pack: pass it on.'
+    assert draft_screen.pick(CONFIRMED) == ('Brazen Borrower', draft_screen.PICK_COLOUR, True)
+    assert draft_screen.note(CONFIRMED) == 'Checked at the table: going on.'
+    assert draft_screen.summary(CONFIRMED)[1] == FIFTEEN
+    assert draft_screen.note(PICKED) is None
+
+
+def test_the_players_join_the_summary_once_the_draft_has_started():
+    look = dict(PICKED, started=True)
+    assert draft_screen.summary(dict(look, players=8))[0] == '2 cards · 4.2 s · 8 players'
+    assert draft_screen.summary(dict(look, players=1))[0] == '2 cards · 4.2 s · 1 player'
+    assert draft_screen.summary(dict(look, players=None))[0] == '2 cards · 4.2 s · players not known'
+    assert draft_screen.summary(dict(look, players=8, started=False))[0] == '2 cards · 4.2 s'
+
+
+def test_the_summary_breaks_only_between_its_parts():
+    font = make_app(90).small_font
+    width = font.size('15 cards · 4.9 s')[0] + 2
+    assert draft_screen.wrap_parts(font, ['15 cards', '4.9 s', '8 players'], width) == ['15 cards · 4.9 s',
+                                                                                       '8 players']
+
+
+@pytest.mark.parametrize('rotation', [90, 0])
+@pytest.mark.parametrize('draft', [PICKED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN, CONFIRMED])
+def test_nothing_in_the_strip_runs_into_new_draft(rotation, draft):
+    """Seen in a rendering: with the players in the summary, '+ 14 more' was drawn over the button's top."""
+    app = drafting_app(draft=draft, rotation=rotation)
+    placed = []
+    original = ui.draw_text
+
+    def spy(surface, font, text, colour, position, *args, **kwargs):
+        placed.append((text, position, font.get_linesize()))
+        return original(surface, font, text, colour, position, *args, **kwargs)
+
+    ui.draw_text = spy
+    try:
+        app.draw()
+    finally:
+        ui.draw_text = original
+    new_draft = buttons(app)[draft_screen.NEW_DRAFT_KEY].rect
+    labels = {button.label for button in app.buttons}
+    for text, (x, y), line_height in placed:
+        if text in labels or x < new_draft.left:
+            continue  # a button's own label, or the picture's
+        assert y + line_height / 2 <= new_draft.top + 1, text
