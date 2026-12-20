@@ -1206,3 +1206,62 @@ def test_a_new_draft_forgets_a_look_taken_back():
     service.new_draft()
     run_queued(service)
     assert service.snapshot()['taken_back'] is None
+
+
+# ---------------------------------------------------------------------------------------------- a card it cannot read, again
+
+
+def test_looking_again_at_a_card_it_still_cannot_read_picks_from_the_cards_read(capsys):
+    """Marco at the robot, 2026-12-20: LOOK again was the table's answer, and the robot kept refusing. The first look
+    asks; the second, of the same pack still with a card it cannot read, picks without it."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Mox Jet'), unread=1))
+    service.verbose = 1
+    assert look_once(service)['pick'] is None
+
+    look = look_again(service)
+
+    assert look['pick'] == 'Sol Ring' and look['unreadable'] == 1
+    assert service.fakes.pick_engine.calls[-1]['pack'] == ['oracle Sol Ring', 'oracle Mox Jet']
+    assert ', pick without the unreadable: Sol Ring' in capsys.readouterr().out
+    look_again(service, cards=('Time Walk', 'Ancestral Recall'), unread=0)
+    assert service.fakes.drafts[-1].drafted[0] == 'oracle Sol Ring'
+
+
+def test_a_card_fixed_after_the_refusal_is_weighed_with_the_rest():
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Mox Jet'), unread=1))
+    look_once(service)
+    look = look_again(service, cards=('Sol Ring', 'Mox Jet', 'Black Lotus'), unread=0)
+    assert look['pick'] == 'Black Lotus'
+
+
+def test_only_the_look_right_after_a_refusal_goes_on_without_the_card():
+    """A look taken back, or a new draft, between the two: the next one asks again."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Mox Jet'), unread=1))
+    look_once(service)
+    service.undo()
+    run_queued(service)
+    assert look_again(service)['pick'] is None
+    service.new_draft()
+    run_queued(service)
+    assert look_again(service)['pick'] is None
+    assert look_again(service)['pick'] == 'Sol Ring'
+
+
+def test_a_look_says_where_each_card_lies_on_the_picture_for_the_names():
+    """The panel writes the names on the cards: fractions of the picture, the whole A3 sheet seen from above."""
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus'), unread=1))
+    look_once(service)
+    look = look_again(service)  # picks without the card it cannot read: Black Lotus
+    spots = look['spots']
+    assert [(spot['name'], spot['kind']) for spot in spots] == [('Sol Ring', 'read'), ('Black Lotus', 'pick'),
+                                                               (None, 'unread')]
+    assert spots[0] == {'name': 'Sol Ring', 'kind': 'read', 'x': round(41.5 / 420, 4), 'y': round(64 / 297, 4),
+                        'width': 0.15}
+
+
+def test_the_cards_in_doubt_are_marked_so_in_the_spots():
+    service = make_service(recogniser=FakeRecogniser(cards=('Sol Ring', 'Black Lotus', 'Mox Jet', 'Time Walk'),
+                                                     unread=0))
+    look_once(service)
+    look = look_again(service, cards=('Ancestral Recall', 'Mox Pearl', 'Sol Ring'))  # Sol Ring was in the pack before
+    assert look['doubt'] and [spot['kind'] for spot in look['spots']] == ['read', 'read', 'doubted']

@@ -49,6 +49,10 @@ CONFIRMED = dict(PICKED, players=8, started=True, last_look=dict(PICKED['last_lo
                                                                  confirmed=True))
 # mtg_cube_draft PLAN 3.4: the look the panel's UNDO took back
 PICKED_STARTED = dict(PICKED, players=8, started=True)
+SPOTS = [{'name': 'Sol Ring', 'kind': 'read', 'x': 0.2, 'y': 0.3, 'width': 0.15},
+         {'name': 'Brazen Borrower', 'kind': 'pick', 'x': 0.5, 'y': 0.3, 'width': 0.15},
+         {'name': None, 'kind': 'unread', 'x': 0.8, 'y': 0.3, 'width': 0.15}]
+SPOTTED = dict(PICKED_STARTED, last_look=dict(PICKED['last_look'], unreadable=1, spots=SPOTS))
 TAKEN_BACK = dict(READY, players=8, started=True, last_look=None, taken_back={'pack_number': 1, 'pick_number': 3})
 
 
@@ -126,7 +130,7 @@ def test_drafting_replaces_the_eyes_and_the_hud(mode):
     app.update_screen()
     app.draw()
     assert app.drawn_key[0] == 'draft'
-    assert set(buttons(app)) == {draft_screen.LOOK_KEY, draft_screen.NEW_DRAFT_KEY}
+    assert set(buttons(app)) == {draft_screen.LOOK_KEY, draft_screen.NEW_DRAFT_KEY, draft_screen.CLOSE_KEY}
     assert app.draft_frames._wanted.is_set() and not app.frames._wanted.is_set()
 
 
@@ -263,7 +267,7 @@ def test_look_while_parking_asks_the_rdk_x3_too():
 
 @pytest.mark.parametrize('rotation', [90, 0])
 @pytest.mark.parametrize('draft', [READY, PARKING, PICKED, REFUSED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN,
-                                   CONFIRMED, TAKEN_BACK, PICKED_STARTED])
+                                   CONFIRMED, TAKEN_BACK, PICKED_STARTED, SPOTTED])
 def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation, draft):
     """Seen on the robot: the title in the big font did not fit the landscape strip and was cut to "DRAFT...". The
     names of real cards can be long; those are allowed to be cut, nothing else, the parking's longest instruction
@@ -484,7 +488,7 @@ def test_the_summary_breaks_only_between_its_parts():
 
 @pytest.mark.parametrize('rotation', [90, 0])
 @pytest.mark.parametrize('draft', [PICKED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN, CONFIRMED, TAKEN_BACK,
-                                   PICKED_STARTED])
+                                   PICKED_STARTED, SPOTTED])
 def test_nothing_in_the_strip_runs_into_the_buttons_at_its_foot(rotation, draft):
     """Seen in a rendering: with the players in the summary, '+ 14 more' was drawn over NEW DRAFT's top."""
     app = drafting_app(draft=draft, rotation=rotation)
@@ -507,3 +511,67 @@ def test_nothing_in_the_strip_runs_into_the_buttons_at_its_foot(rotation, draft)
         if text in labels or x < left:
             continue  # a button's own label, or the picture's
         assert y + line_height / 2 <= top + 1, text
+
+
+# ---------------------------------------------------------------------------------------------- the names on the cards
+
+
+def with_picture(app):
+    """The drafting frame the Jetson sent, filling the mat's area as FrameClient fits it."""
+    mat = draft_screen.layout(app.face_area(), app.geometry.mm)['mat']
+    frame = pygame.Surface(mat.size)
+    app.draft_frames.latest = lambda: (frame, 1.0)
+    return app
+
+
+def test_the_spots_are_the_last_look_s_cards_where_the_picture_shows_them():
+    assert draft_screen.spots(SPOTTED) == [('Sol Ring', ui.FACE_TEXT, 0.2, 0.3, 0.15),
+                                           ('Brazen Borrower', draft_screen.PICK_COLOUR, 0.5, 0.3, 0.15),
+                                           ('?', ui.RED, 0.8, 0.3, 0.15)]
+    assert draft_screen.spots(dict(SPOTTED, state=panel.DRAFT_LOOKING)) == []  # the picture is about to change
+    assert draft_screen.spots(dict(SPOTTED, last_look=dict(SPOTTED['last_look'], mat_whole=False))) == []
+    assert draft_screen.spots(PICKED) == []  # an older Jetson
+    broken = dict(SPOTTED, last_look=dict(SPOTTED['last_look'], spots=[{'name': 'Sol Ring'}, SPOTS[0]]))
+    assert len(draft_screen.spots(broken)) == 1
+
+
+@pytest.mark.parametrize('rotation', [90, 0])
+def test_a_tap_on_the_picture_writes_the_names_on_the_cards_and_another_takes_them_off(rotation):
+    app = with_picture(drafting_app(draft=SPOTTED, rotation=rotation))
+    drawn = [text for text, _ in drawn_texts(app)]
+    assert draft_screen.NAMES_HINT in drawn and '?' not in drawn
+
+    tap(app, buttons(app)[draft_screen.NAMES_KEY].rect.center)
+
+    drawn = drawn_texts(app)
+    assert ('?', tuple(ui.RED)) in drawn and draft_screen.NAMES_HINT not in [text for text, _ in drawn]
+    assert ('Sol Ring', tuple(ui.FACE_TEXT)) in drawn
+    assert app.screen.mode == EYES  # the drafting stays
+    tap(app, buttons(app)[draft_screen.NAMES_KEY].rect.center)
+    assert '?' not in [text for text, _ in drawn_texts(app)]
+
+
+def test_with_no_names_to_show_a_tap_on_the_picture_opens_the_app_as_before():
+    app = with_picture(drafting_app(draft=PARKING))
+    app.draw()
+    assert draft_screen.NAMES_KEY not in buttons(app)
+    mat = draft_screen.layout(app.face_area(), app.geometry.mm)['mat']
+    tap(app, mat.center)
+    assert app.screen.mode == APP
+
+
+@pytest.mark.parametrize('draft', [SPOTTED, PARKING])
+def test_the_x_in_the_picture_s_corner_opens_the_app(draft):
+    app = with_picture(drafting_app(draft=draft))
+    app.draw()
+    close = buttons(app)[draft_screen.CLOSE_KEY]
+    tap(app, close.rect.center)
+    assert app.screen.mode == APP and not app.draft_names
+
+
+def test_a_card_it_cannot_read_says_how_to_go_on_and_a_pick_without_it_says_so():
+    assert draft_screen.note(REFUSED) == 'Fix them, or LOOK again to skip them.'
+    one = dict(REFUSED, last_look=dict(REFUSED['last_look'], unreadable=1))
+    assert draft_screen.note(one) == 'Fix it, or LOOK again to skip it.'
+    assert draft_screen.note(SPOTTED) == 'Picked without the card in red.'
+    assert draft_screen.note(PICKED) is None

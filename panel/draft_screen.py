@@ -29,6 +29,10 @@ NEW_DRAFT_KEY = 'draft_new'
 NEW_DRAFT_LABEL = 'NEW DRAFT'
 UNDO_KEY = 'draft_undo'
 UNDO_LABEL = 'UNDO'
+# the picture itself toggles the card names on it; the X in its corner opens the app, as a tap there did before
+NAMES_KEY = 'draft_names'
+CLOSE_KEY = 'draft_close'
+NAMES_HINT = 'Tap the picture for the names'
 FEWER_PLAYERS_KEY = 'draft_fewer_players'
 MORE_PLAYERS_KEY = 'draft_more_players'
 PICK_COLOUR = panel.PICK_COLOUR
@@ -137,6 +141,13 @@ def note(draft):
         return 'Already taken out of this pack: pass it on.'
     if look.get('doubt'):
         return 'Checked at the table: going on.' if look.get('confirmed') else 'Check, then LOOK.'
+    unreadable = look.get('unreadable') or 0
+    if unreadable and look.get('pick'):
+        # the second look in a row that could not read every card: the table looked again rather than fix it
+        return f'Picked without the card{"" if unreadable == 1 else "s"} in red.'
+    if unreadable and look.get('mat_whole'):
+        # two lines in the landscape strip: 'skip' is what picking without it means
+        return 'Fix it, or LOOK again to skip it.' if unreadable == 1 else 'Fix them, or LOOK again to skip them.'
     return None
 
 
@@ -148,6 +159,29 @@ def taken_back(draft):
     if not isinstance(back, dict) or not back.get('pack_number') or not back.get('pick_number'):
         return None
     return back['pack_number'], back['pick_number']
+
+
+_SPOT_COLOURS = {'pick': PICK_COLOUR, 'doubted': ui.RED, 'unread': ui.RED}
+
+
+def spots(draft) -> list:
+    """(text, colour, x, y, width) for each card of the last look, to write on it in the picture: its name in the
+    colour of its outline, '?' on one it could not read; x, y its centre and width its width across, as fractions of
+    the picture. Only while ready after a look that saw the whole mat, when the picture is that look's; empty
+    otherwise, or from a Jetson that does not say where the cards lie."""
+    if not isinstance(draft, dict) or draft.get('state') != panel.DRAFT_READY:
+        return []
+    look = draft.get('last_look')
+    if not isinstance(look, dict) or not look.get('mat_whole'):
+        return []
+    found = []
+    for spot in look.get('spots') or []:
+        try:
+            x, y, width = float(spot['x']), float(spot['y']), float(spot['width'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        found.append((spot.get('name') or '?', _SPOT_COLOURS.get(spot.get('kind'), ui.FACE_TEXT), x, y, width))
+    return found
 
 
 def undoable(draft) -> bool:

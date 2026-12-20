@@ -217,6 +217,7 @@ class PanelApp:
         self.small_font = pygame.font.Font(None, mm(parameters['small_font_mm']))
         self.big_font = pygame.font.Font(None, mm(parameters['big_font_mm']))
         self.medium_font = pygame.font.Font(None, mm(parameters['medium_font_mm']))
+        self.tiny_font = pygame.font.Font(None, mm(parameters['tiny_font_mm']))
 
         host = parameters['rdk_x3_host']
         common = {'retry_interval': parameters['retry_interval'], 'connect_timeout': parameters['connect_timeout'],
@@ -277,6 +278,7 @@ class PanelApp:
                                         verbose=self.verbose)
         self.draft_frames.start()
         self.draft_surface = None
+        self.draft_names = False  # the card names written on the drafting picture, toggled by a tap on it
         self.draft_frame_time = None
         self.frame_surface = None  # the last arm camera frame, converted for fast blits
         self.frame_time = None
@@ -771,6 +773,7 @@ class PanelApp:
         new_label = self.arm_label(draft_screen.NEW_DRAFT_KEY, draft_screen.NEW_DRAFT_LABEL)
         undo_label = self.arm_label(draft_screen.UNDO_KEY, draft_screen.UNDO_LABEL)
         undoable = draft_screen.undoable(draft)
+        spots = draft_screen.spots(draft)
         frame = self.draft_frames.latest()
         if frame is None:
             self.draft_surface, self.draft_frame_time = None, None
@@ -781,7 +784,7 @@ class PanelApp:
         if self.popup is not None and now > self.popup[2]:
             self.popup = None
         key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick, position, note, players, new_label,
-               undo_label, undoable,
+               undo_label, undoable, tuple(spots), self.draft_names,
                self.pressed_key, tuple(sorted(self.flash)), self.popup, self.screen_state())
         if key == self.drawn_key:
             return
@@ -789,16 +792,28 @@ class PanelApp:
         surface = self.surface
         surface.fill(ui.FACE_BACKGROUND)
         mat = rects['mat']
+        picture = mat
         if self.draft_surface is not None:
-            surface.blit(self.draft_surface, self.draft_surface.get_rect(center=mat.center))
+            picture = self.draft_surface.get_rect(center=mat.center)
+            surface.blit(self.draft_surface, picture)
         else:
             ui.draw_text(surface, self.font, 'the camera shows here in a moment', ui.FACE_DIM, mat.center,
                          'centre', mat.width - 2 * mm(3))
+        if spots and self.draft_surface is not None:
+            if self.draft_names:
+                self.draw_card_names(picture, spots)
+            else:
+                self.draw_on_picture([draft_screen.NAMES_HINT], ui.FACE_DIM,
+                                     (picture.left + mm(2), picture.bottom - mm(2)), 'bottom left')
         strip = rects['strip'].inflate(-2 * mm(1.5), -2 * mm(2))
         y = strip.top + mm(3)
         # the strip is a fifth of the screen in landscape: the big font only where the title fits whole
-        title_font = self.big_font if self.big_font.size('DRAFTING')[0] <= strip.width else self.font
-        ui.draw_text(surface, title_font, 'DRAFTING', ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
+        # the X at the title's right opens the app, as a tap on the picture did before it toggled the names; on the
+        # picture's corner it would hide a card, being more than the corner marker's white patch there
+        close = pygame.Rect(strip.right - mm(6), strip.top, mm(6), mm(6))
+        title_room = close.left - mm(0.5) - strip.left
+        title_font = self.big_font if self.big_font.size('DRAFTING')[0] <= title_room else self.font
+        ui.draw_text(surface, title_font, 'DRAFTING', ui.FACE_TEXT, (strip.left, y), max_width=title_room)
         y += mm(6)
         # while parking the state is an instruction, the longest of them four lines in the landscape strip
         for text in ui.wrap_text(self.font, state_text, strip.width, max_lines=4):
@@ -857,7 +872,12 @@ class PanelApp:
                           '+', enabled=can_look, action=lambda: self.send(self.app_link, panel.CMD_DRAFT_MORE_PLAYERS))]
             ui.draw_text(surface, self.medium_font, players, ui.FACE_TEXT, row.center, 'centre', row.width - 2 * side)
             y = row.bottom + mm(2)
+        self.buttons.append(ui.Button(draft_screen.CLOSE_KEY, close, 'X',
+                                      action=lambda: self.screen.open_app(time.monotonic())))
         self.draw_buttons()
+        if spots and self.draft_surface is not None:
+            # the picture itself, not drawn: listed after the X, which takes a tap on its corner first
+            self.buttons.append(ui.Button(draft_screen.NAMES_KEY, picture, '', action=self.toggle_card_names))
         if position is not None:
             # the pick below belongs to this pack: the table checks the robot is where the draft is
             ui.draw_text(surface, self.font, position, ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
@@ -921,6 +941,40 @@ class PanelApp:
         self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
         self.present_full()
         self.drawn_key = key
+
+    def toggle_card_names(self) -> None:
+        self.draft_names = not self.draft_names
+
+    def draw_card_names(self, picture, spots) -> None:
+        """Each card's name on it in the drafting picture (draft_screen.spots), in the colour of its outline, on a
+        dark band so it reads over the artwork: up to three lines a little wider than the card, into the gap
+        between two, in the small font, or the tiny one where a word does not fit (the portrait picture's cards)."""
+        for text, colour, x, y, width in spots:
+            room = max(self.geometry.mm(6), round(1.1 * width * picture.width))
+            font, lines = draft_screen.wrap_in_largest([(self.small_font, 3), (self.tiny_font, 3)], text, room)
+            self.draw_on_picture(lines, colour, (picture.left + x * picture.width, picture.top + y * picture.height),
+                                 'centre', font=font)
+
+    def draw_on_picture(self, lines, colour, point, anchor: str, font=None) -> None:
+        """Lines of font (the small one by default) on a dark, partly see-through band: centred on point, or with
+        the band's bottom left corner there."""
+        mm = self.geometry.mm
+        font = font or self.small_font
+        line_height = font.get_linesize()
+        width = max(font.size(line)[0] for line in lines) + 2 * mm(0.6)
+        height = line_height * len(lines) + mm(0.4)
+        band = pygame.Rect(0, 0, width, height)
+        if anchor == 'centre':
+            band.center = (round(point[0]), round(point[1]))
+        else:
+            band.bottomleft = (round(point[0]), round(point[1]))
+        shade = pygame.Surface(band.size, pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 170))
+        self.surface.blit(shade, band.topleft)
+        y = band.top + mm(0.2) + line_height // 2
+        for line in lines:
+            ui.draw_text(self.surface, font, line, colour, (band.centerx, y), 'centre', band.width)
+            y += line_height
 
     def draw_dark(self) -> None:
         """Asleep with the display off: one black frame, then nothing until it wakes up."""

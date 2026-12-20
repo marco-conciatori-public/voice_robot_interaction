@@ -182,6 +182,7 @@ class DraftService:
         self._look_count = 0
         self._last_look = None
         self._taken_back = None  # where the look the last undo took back fell, until the next look
+        self._refused = False  # the last look could not pick for a card it could not read: the next may, without it
         self._parking = None  # the last live frame's parking advice, for the panel, while parking
         self._frame = None  # the panel's drafting frame: {'image': JPEG bytes, 'timestamp', 'format': '.jpg'}
         self._reserved = False
@@ -211,7 +212,7 @@ class DraftService:
             if active:
                 # a new drafting: nothing from the last one is shown
                 self._state, self._error, self._look_count, self._last_look = panel.DRAFT_STARTING, None, 0, None
-                self._taken_back = None
+                self._taken_back, self._refused = None, False
                 self._parking = None
         self._requests.put(_START if active else _STOP)
 
@@ -493,7 +494,12 @@ class DraftService:
         # in doubt, nothing is placed and nothing picked until the same look again; taken, the pick stands
         doubt = position.doubt if position is not None and not position.placed else None
         taken = position.taken if position is not None and position.placed else None
-        pick = self._pick(recognition, position) if whole and (position is None or position.to_pick) else None
+        # the same pack looked at again right after a look that could not pick for a card it could not read: the table
+        # was asked, and looking again is its answer, so the pick is made from the cards read (Marco, 2026-12-20)
+        without_unread = bool(self._refused and position is not None and position.again and position.to_pick
+                              and recognition.unread)
+        pick = (self._pick(recognition, position, without_unread=without_unread)
+                if whole and (position is None or position.to_pick) else None)
         if position is not None and position.to_pick:
             self.draft.choose(pick.oracle_id if pick is not None else None)
         placed = position is not None and position.placed
@@ -509,6 +515,7 @@ class DraftService:
             'confirmed': bool(position is not None and position.confirmed),
             'pack_number': position.pack_number if placed else None,
             'pick_number': position.pick_number if placed else None,
+            'spots': self._spots(recognition, pick=pick, doubt=doubt) if recognition.location.found else [],
         }
         doubted = [card for card in recognition.cards if doubt is not None and card.oracle_id in doubt.suspects]
         self._publish_frame(image, location=recognition.location, cards=recognition.cards, unread=recognition.unread,
@@ -526,6 +533,7 @@ class DraftService:
             said = self._say('that a card cannot be read', clip=lambda clips: clips.notice_pcm(clips.CANNOT_READ))
         else:
             said = False
+        self._refused = refused and doubt is None and taken is None
         with self._lock:
             self._last_look = look
             self._taken_back = None
@@ -537,6 +545,7 @@ class DraftService:
                 f'{len(position.pool)} drafted')
             spoken = 'said' if said else 'not said'
             chosen = f', pick: {pick.name} ({spoken})' if pick is not None else ''
+            chosen = f', pick without the unreadable: {pick.name} ({spoken})' if without_unread else chosen
             chosen = f', no pick ({spoken})' if refused and doubt is None else chosen
             chosen = f', in doubt ({spoken}): {doubt.text}' if doubt is not None else chosen
             chosen = f', pick already taken out: {look["pick"]} ({spoken})' if taken is not None else chosen
@@ -560,11 +569,12 @@ class DraftService:
             return None
         return self.draft.see(cards=[card.oracle_id for card in recognition.cards], unread=len(recognition.unread))
 
-    def _pick(self, recognition, position):
+    def _pick(self, recognition, position, without_unread: bool = False):
         """The card of the look to take, or None: none read, or one it could not read, which might be the best of them
-        (DESIGN 7: ask rather than pick blind). Weighed against the cards drafted before this pack, at its pack and
-        pick number (position); with no position, as the first pick of a draft."""
-        if not recognition.cards or recognition.unread:
+        (DESIGN 7: ask rather than pick blind), unless without_unread: the table answered by looking again. Weighed
+        against the cards drafted before this pack, at its pack and pick number (position); with no position, as the
+        first pick of a draft."""
+        if not recognition.cards or (recognition.unread and not without_unread):
             return None
         pool, pack_number, pick_number = [], 1, 1
         if position is not None:
@@ -572,6 +582,28 @@ class DraftService:
         chosen = self.library['pick_engine'].pick(pack=[card.oracle_id for card in recognition.cards], pool=pool,
                                                   pack_number=pack_number, pick_number=pick_number)
         return next(card for card in recognition.cards if card.oracle_id == chosen)
+
+    def _spots(self, recognition, pick, doubt) -> list:
+        """Where each card of the look lies on the panel's picture, for the names it can write on them: the centre and
+        width across, as fractions of the picture (the whole sheet seen from above), and what it is, as outlined."""
+        geometry = self.library['geometry']
+        spots = []
+        for card, name in [(card, card.name) for card in recognition.cards] + [(card, None) for card in
+                                                                             recognition.unread]:
+            corners = numpy.asarray(card.corners_mm(), dtype=numpy.float64)
+            centre = corners.mean(axis=0)
+            if name is None:
+                kind = 'unread'
+            elif card is pick:
+                kind = 'pick'
+            elif doubt is not None and card.oracle_id in doubt.suspects:
+                kind = 'doubted'
+            else:
+                kind = 'read'
+            spots.append({'name': name, 'kind': kind, 'x': round(float(centre[0]) / geometry.width_mm, 4),
+                          'y': round(float(centre[1]) / geometry.height_mm, 4),
+                          'width': round(float(numpy.ptp(corners[:, 0])) / geometry.width_mm, 4)})
+        return spots
 
     def _say(self, what: str, clip) -> bool:
         """Says something out loud with a clip recorded on the PC: the pick with its card's clip, or a notice. Queued
@@ -599,6 +631,7 @@ class DraftService:
         drafted = len(self.draft.drafted)
         self.draft = self.library['new_draft'](players=self.players)
         self._show_draft()
+        self._refused = False
         with self._lock:
             self._last_look, self._taken_back = None, None
         self._show_mat()
@@ -617,6 +650,7 @@ class DraftService:
                 print('Drafting: nothing to take back')
             return
         self._show_draft()
+        self._refused = False
         with self._lock:
             self._last_look = None
             self._taken_back = {'pack_number': position.pack_number, 'pick_number': position.pick_number}
