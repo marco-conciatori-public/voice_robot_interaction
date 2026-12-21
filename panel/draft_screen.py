@@ -34,6 +34,7 @@ NAMES_KEY = 'draft_names'
 CLOSE_KEY = 'draft_close'
 NAMES_HINT = 'Tap the picture for the names'
 FEWER_PLAYERS_KEY = 'draft_fewer_players'
+NO_FEWER_PLAYERS_KEY = 'draft_no_fewer_players'
 MORE_PLAYERS_KEY = 'draft_more_players'
 PICK_COLOUR = panel.PICK_COLOUR
 

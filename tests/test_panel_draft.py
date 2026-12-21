@@ -455,6 +455,18 @@ def test_until_the_first_look_the_strip_offers_the_players():
     assert app.app_link.sent == [(panel.CMD_DRAFT_MORE_PLAYERS, None), (panel.CMD_DRAFT_FEWER_PLAYERS, None)]
 
 
+def test_with_one_player_the_minus_is_grey_and_takes_no_tap():
+    app = drafting_app(draft=dict(NOT_STARTED, players=1))
+    app.draw()
+    fewer, more = buttons(app)[draft_screen.FEWER_PLAYERS_KEY], buttons(app)[draft_screen.MORE_PLAYERS_KEY]
+    assert not fewer.enabled and more.enabled
+    tap(app, fewer.rect.center)
+    assert app.app_link.sent == [] and app.screen.mode == EYES  # nor does it open the app, as beside the buttons
+    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=dict(NOT_STARTED, players=2)))
+    app.draw()
+    assert buttons(app)[draft_screen.FEWER_PLAYERS_KEY].enabled
+
+
 @pytest.mark.parametrize('draft', [
     dict(NOT_STARTED, started=True),  # after the first look a pack back at another count puts it right
     READY,  # a Jetson that does not say whether the draft has started
