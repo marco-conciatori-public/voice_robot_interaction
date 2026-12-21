@@ -888,7 +888,7 @@ class DraftService:
         from mtg_cube_draft.runtime.hash_database import HashDatabase
         from mtg_cube_draft.runtime.mat_geometry import MatGeometry
         from mtg_cube_draft.runtime.parking import ParkingGuide
-        from mtg_cube_draft.runtime.pick_engine import PickOrder
+        from mtg_cube_draft.runtime import pick_engine
 
         database_path = paths.from_root(self.database)
         if not database_path.is_file():
@@ -898,7 +898,9 @@ class DraftService:
         sweep = focus_sweep.FocusSweep.from_parameters(focus_sweep.load_parameters())
         return {'recogniser': recogniser, 'geometry': geometry, 'focus_sweep': sweep,
                 'mat_region': focus_sweep.mat_region, 'centre_region': focus_sweep.centre_region,
-                'parking': ParkingGuide.from_config(geometry), 'pick_engine': PickOrder.from_config(),
+                # the engine mtg_cube_draft's configs/pick_engine.toml names (its PLAN 4.3): CubeCobra's draftbot,
+                # whose gitignored file is copied from the PC like the database (docs/jetson_setup.md)
+                'parking': ParkingGuide.from_config(geometry), 'pick_engine': pick_engine.from_config(),
                 'card_clips': CardClips.from_config(sample_rate=endpoints.SPEAKER_SAMPLE_RATE),
                 # an empty draft when the last one is not resumed, and at every new draft asked for
                 'new_draft': DraftState.from_config,

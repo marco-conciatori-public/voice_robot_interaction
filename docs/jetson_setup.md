@@ -135,11 +135,12 @@ The Gemini API key is not in git. Copy it from the PC (PowerShell, in the repo f
 scp google_ai_studio/gemini_api_key.txt jetson@<jetson address>:GIT/voice_robot_interaction/google_ai_studio/
 ```
 
-Neither is the card drafting's hash database, which is built on the PC. Copy it from the `mtg_cube_draft` repo
-folder there (PowerShell), and again whenever it is rebuilt:
+Neither is the card drafting's hash database, nor the draft model it picks with (CubeCobra's draftbot cut down to
+the cube), which are built on the PC. Copy both from the `mtg_cube_draft` repo folder there (PowerShell), and again
+whenever they are rebuilt (with every new cube list); without either the drafting does not start:
 ```powershell
 ssh jetson@<jetson address> mkdir -p GIT/voice_robot_interaction/mtg_cube_draft/data/cube
-scp data/cube/hash_database.npz jetson@<jetson address>:GIT/voice_robot_interaction/mtg_cube_draft/data/cube/
+scp data/cube/hash_database.npz data/cube/draft_model.npz jetson@<jetson address>:GIT/voice_robot_interaction/mtg_cube_draft/data/cube/
 ```
 
 Nor are the clips the drafting says its picks with, and its fixed notices such as "I can't read every card"

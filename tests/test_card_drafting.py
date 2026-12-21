@@ -168,7 +168,8 @@ class FakeParking:
 
 
 class FakePickEngine:
-    """mtg_cube_draft's PickOrder: the best rated of the pack, by oracle id; unrated cards last."""
+    """mtg_cube_draft's pick engine, here as its PickOrder: the best rated of the pack, by oracle id; unrated cards
+    last."""
 
     def __init__(self, ratings=None):
         self.ratings = ratings if ratings is not None else {'oracle Black Lotus': 2400, 'oracle Sol Ring': 2200}
@@ -512,12 +513,16 @@ def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(
     from mtg_cube_draft.runtime import focus_sweep
     from mtg_cube_draft.runtime.card_recogniser import CardRecogniser
     from mtg_cube_draft.runtime.parking import ParkingGuide
+    from mtg_cube_draft.runtime import pick_engine
     from mtg_cube_draft.runtime.pick_engine import PickOrder
     from mtg_cube_draft.runtime.card_clips import CardClips
     from mtg_cube_draft.runtime.draft_state import MAX_PLAYERS
     assert callable(focus_sweep.mat_region) and callable(CardRecogniser.locate)
     assert callable(ParkingGuide.check) and callable(ParkingGuide.target)
-    assert PickOrder.from_config().cards  # the pick order is committed in the submodule, unlike the database
+    # the draft model is gitignored like the database, so only the call is checked; the pick order it falls back
+    # on for a card it does not know is committed in the submodule
+    assert callable(pick_engine.from_config)
+    assert PickOrder.from_config().cards
     # the clips are gitignored too, but a missing folder is only no clips yet: every pick shown and not said
     assert CardClips.from_config(sample_rate=24000).pcm('no such card') is None
     assert draft_screen.MAX_PLAYERS == MAX_PLAYERS  # where the panel greys its '+'
