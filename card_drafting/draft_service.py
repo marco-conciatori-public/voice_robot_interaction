@@ -59,13 +59,15 @@ The pick is also said out loud (mtg_cube_draft PLAN 2.4, DESIGN 7), with the cli
 PC and copied to the submodule's data/voice/cards (docs/jetson_setup.md): queued for the speaker on the RDK X3 like
 every other thing the robot says, after the picture is out. A pick with no clip yet is shown and not said, so the
 voice comes in as the clips are recorded, a few dozen a day. A look that cannot pick because a card could not be
-read says so too (PLAN 2.6), with the library's fixed notice CANNOT_READ, recorded the same way.
+read says so too (PLAN 2.6), with the library's fixed notice CANNOT_READ, recorded the same way. After the last pick
+of the draft comes a sound, the vision mode's "target reached" (Marco, 2026-12-21).
 """
 
 import os
 import sys
 import json
 import time
+import wave
 import queue
 import threading
 
@@ -73,6 +75,7 @@ import cv2
 import numpy
 
 import args
+import utils
 import global_constants as gc
 from robot_link import panel
 from robot_link import endpoints
@@ -173,6 +176,8 @@ class DraftService:
         self.parking_hold_seconds = parameters['parking_hold_seconds']
         self.parking_steady_seconds = parameters['parking_steady_seconds']
         self.focus_memory = os.path.join(gc.PROJECT_FOLDER_PATH, parameters['focus_memory'])
+        self.end_sound = parameters['end_sound']
+        self.end_sound_volume = parameters['end_sound_volume']
         self.usb_camera = usb_camera
         self.camera_factory = camera_factory or (lambda camera: DraftCamera(verbose=self.verbose, **camera))
         self.library_loader = library_loader or self._load_library
@@ -503,6 +508,7 @@ class DraftService:
         seconds = round(time.monotonic() - started, 1)
         whole = self._mat_whole(recognition.location, image_shape=image.shape)
         self._names.update((card.oracle_id, card.name) for card in recognition.cards)
+        was_over = self._draft_over()
         position = self._place(recognition) if whole else None
         # in doubt, nothing is placed and nothing picked until the same look again; taken, the pick stands
         doubt = position.doubt if position is not None and not position.placed else None
@@ -548,6 +554,9 @@ class DraftService:
             said = self._say('that a card cannot be read', clip=lambda clips: clips.notice_pcm(clips.CANNOT_READ))
         else:
             said = False
+        ended = self._draft_over() and not was_over  # not at the last card looked at again
+        if ended:
+            self._play_end_sound()
         self._refused = refused and doubt is None and taken is None
         with self._lock:
             self._last_look = look
@@ -569,6 +578,8 @@ class DraftService:
             kept = f' [{self.log.name}/look_{self.log.looks + 1:04d}]' if self.log is not None else ''
             print(f'Drafting: look {self._look_count}: {len(look["cards"])} cards, {look["unreadable"]} unreadable, '
                   f'{look["seconds"]} s{lost}{where}{chosen}{checked}{kept}')
+            if ended:
+                print(f'Drafting: the draft is over, {len(self.draft.drafted)} cards drafted')
         details = {**look, 'cards': [self.library['card_entry'](card) for card in recognition.cards],
                    'unread': [self.library['card_entry'](card) for card in recognition.unread],
                    'pick_oracle_id': pick.oracle_id if pick is not None else None, 'without_unread': without_unread,
@@ -647,6 +658,28 @@ class DraftService:
             return False
         self.play_audio(pcm)
         return True
+
+    def _draft_over(self) -> bool:
+        """The robot has its last pick: the last round's pack is down to one card, and that card was read."""
+        return self.draft is not None and self.draft.finished and self.draft.pick is not None
+
+    def _play_end_sound(self) -> None:
+        """The sound at the end of the draft, on the voice's queue, so it follows the last pick being said. Only an
+        ornament: whatever is wrong with its file is said in the log, and the look goes on."""
+        if not self.end_sound or self.play_audio is None:
+            return
+        expected = (1, 2, endpoints.SPEAKER_SAMPLE_RATE)
+        try:
+            pcm, *found = utils.read_wave_file(os.path.join(gc.ASSETS_FOLDER_PATH, self.end_sound))
+        except (OSError, EOFError, wave.Error) as error:
+            print(f'Drafting: no sound at the end of the draft ({type(error).__name__}: {error})')
+            return
+        if tuple(found) != expected:
+            # the RDK X3 plays the frames as they come: another format would be noise, or at the wrong pitch
+            print(f'Drafting: no sound at the end of the draft: {self.end_sound} is {tuple(found)}, not {expected}')
+            return
+        samples = numpy.frombuffer(pcm, dtype=numpy.int16) * float(self.end_sound_volume)
+        self.play_audio(samples.clip(-32768, 32767).astype(numpy.int16).tobytes())
 
     def _new_draft(self) -> None:
         """A new, empty draft (mtg_cube_draft PLAN 3.2): the next look is the first pick of pack 1. The last look goes

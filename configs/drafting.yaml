@@ -44,3 +44,9 @@ parking_steady_seconds: 0.5
 # every entering, never typed in (mtg_cube_draft DESIGN.md section 4). Missing or unreadable: the camera's own
 # focus, and a sweep over the middle of the frame if that misses the mat.
 focus_memory: output/drafting_focus.json
+
+# The sound at the end of a draft, after its last pick is said (the third pack down to its last card): a file of
+# assets/, 24 kHz mono 16 bit as the speaker takes it; null for none. The RDK X3's own "target reached" jingle of the
+# vision mode, copied from its sounds/ (made in code, no licence), at the volume it has there (its sound_effects.yaml).
+end_sound: target_reached.wav
+end_sound_volume: 0.8

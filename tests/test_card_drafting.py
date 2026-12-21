@@ -22,6 +22,7 @@ import pytest
 
 cv2 = pytest.importorskip('cv2')
 
+import utils  # noqa: E402
 from robot_link import panel  # noqa: E402
 from panel import draft_screen  # noqa: E402
 from card_drafting import draft_service  # noqa: E402
@@ -228,8 +229,9 @@ def focus_memory(tmp_path):
 
 
 def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0, steady=0.0,
-                 pick_engine=None, clips=None, speaker=True, pack_size=None):
+                 pick_engine=None, clips=None, speaker=True, pack_size=None, **settings):
     """speaker: whether the service has one to say its picks with; what it said is in service.fakes.said.
+    settings: of configs/drafting.yaml, in place of the file's.
     pack_size: of the draft state; by default the recogniser's first pack is a full one, so that it is no doubt."""
     camera = camera if camera is not None else FakeCamera()
     pick_engine = pick_engine if pick_engine is not None else FakePickEngine()
@@ -255,7 +257,8 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
     service = DraftService(usb_camera=usb if usb is not None else FakeUsbCamera(),
                            camera_factory=lambda parameters: camera, library_loader=loader,
                            play_audio=said.append if speaker else None, verbose=0,
-                           focus_memory=MEMORY['path'], parking_hold_seconds=hold, parking_steady_seconds=steady)
+                           focus_memory=MEMORY['path'], parking_hold_seconds=hold, parking_steady_seconds=steady,
+                           **settings)
     service.fakes = types.SimpleNamespace(camera=camera, recogniser=recogniser, sweep=sweep, parking=parking,
                                           pick_engine=pick_engine, clips=clips, said=said, drafts=drafts)
     return service
@@ -841,6 +844,73 @@ def test_a_pick_with_no_clip_yet_is_shown_and_not_said(capsys):
     look = look_once(service)
     assert look['pick'] == 'Black Lotus' and service.fakes.said == []
     assert 'pick: Black Lotus (not said)' in capsys.readouterr().out
+
+
+@pytest.fixture
+def end_sound(tmp_path):
+    """(the settings for a sound at the end of the draft, the PCM it is at their volume)"""
+    path = tmp_path / 'end.wav'
+    utils.save_wave_file(str(path), numpy.array([1000, -2000, 30000], dtype=numpy.int16).tobytes(), rate=24000)
+    pcm = numpy.array([500, -1000, 15000], dtype=numpy.int16).tobytes()
+    return {'end_sound': str(path), 'end_sound_volume': 0.5}, pcm
+
+
+def last_cards(service, names):
+    """A look at each of these cards alone on the mat: with a pack of one card, a round of the draft each."""
+    for name in names:
+        service.fakes.recogniser.card_names = [name]
+        service.draft_look()
+        run_queued(service)
+
+
+def one_card_packs(settings, **kwargs):
+    clips = FakeClips({f'oracle {name}': name.encode() for name in ('Opt', 'Ponder', 'Shock')},
+                      notices={'cannot_read': b'cannot'})
+    service = make_service(recogniser=FakeRecogniser(cards=('Opt',), unread=0), clips=clips, **settings, **kwargs)
+    service.set_draft_mode(active=True)
+    run_queued(service)
+    return service
+
+
+def test_the_end_of_the_draft_sounds_after_its_last_pick_and_once(end_sound, capsys):
+    settings, pcm = end_sound
+    service = one_card_packs(settings)
+    service.verbose = 1
+    last_cards(service, ['Opt', 'Ponder'])
+    assert service.fakes.said == [b'Opt', b'Ponder']  # the last card of a round is not the end
+    last_cards(service, ['Shock'])
+    assert service.fakes.said == [b'Opt', b'Ponder', b'Shock', pcm]
+    assert 'the draft is over, 3 cards drafted' in capsys.readouterr().out
+
+    last_cards(service, ['Shock'])  # the same card looked at again
+    assert service.fakes.said[4:] == [b'Shock']
+    service.undo()
+    service.undo()
+    run_queued(service)
+    last_cards(service, ['Shock'])  # taken back, it ends again
+    assert service.fakes.said[5:] == [b'Shock', pcm]
+
+
+def test_a_last_card_it_cannot_read_is_not_the_end_until_it_is_picked(end_sound):
+    settings, pcm = end_sound
+    service = one_card_packs(settings)
+    last_cards(service, ['Opt', 'Ponder'])
+    service.fakes.recogniser.card_names, service.fakes.recogniser.unread_count = [], 1
+    service.draft_look()
+    run_queued(service)
+    assert service.fakes.said[2:] == [b'cannot']
+    service.fakes.recogniser.unread_count = 0
+    last_cards(service, ['Shock'])
+    assert service.fakes.said[3:] == [b'Shock', pcm]
+
+
+@pytest.mark.parametrize('settings, speaker', [
+    ({'end_sound': None}, True), ({'end_sound': 'not_there.wav'}, True), ({}, False)])
+def test_with_no_sound_or_no_speaker_the_draft_ends_all_the_same(settings, speaker, quiet_health):
+    service = one_card_packs(settings, speaker=speaker)
+    last_cards(service, ['Opt', 'Ponder', 'Shock'])
+    assert service.fakes.said == ([b'Opt', b'Ponder', b'Shock'] if speaker else [])
+    assert service.snapshot()['state'] == panel.DRAFT_READY and quiet_health == []
 
 
 def test_nothing_is_said_from_an_empty_mat():
