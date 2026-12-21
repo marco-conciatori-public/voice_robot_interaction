@@ -765,7 +765,7 @@ class PanelApp:
         state_text, state_colour, can_look = draft_screen.describe(
             draft, jetson_up=self.jetson_link.state() != status_link.STATE_DOWN,
             command_link=robot.get('jetson_command_link'))
-        line, names = draft_screen.summary(draft)
+        line = draft_screen.summary(draft)
         pick = draft_screen.pick(draft)
         position = draft_screen.position(draft)
         note = draft_screen.note(draft)
@@ -783,7 +783,7 @@ class PanelApp:
         self.flash = {key: until for key, until in self.flash.items() if until > now}
         if self.popup is not None and now > self.popup[2]:
             self.popup = None
-        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, tuple(names), pick, position, note, players, new_label,
+        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, pick, position, note, players, new_label,
                undo_label, undoable, tuple(spots), self.draft_names,
                self.pressed_key, tuple(sorted(self.flash)), self.popup, self.screen_state())
         if key == self.drawn_key:
@@ -819,7 +819,7 @@ class PanelApp:
         for text in ui.wrap_text(self.font, state_text, strip.width, max_lines=4):
             ui.draw_text(surface, self.font, text, state_colour, (strip.left, y), max_width=strip.width)
             y += self.font.get_linesize()
-        # LOOK the largest target on the screen still, but short enough to leave the pick and some names room
+        # LOOK the largest target on the screen still, but short enough to leave the pick room
         look = pygame.Rect(strip.left, y + mm(2), strip.width, mm(13))
         # at the strip's foot, away from LOOK: NEW DRAFT empties the robot's pool, and UNDO, once there is a look to
         # take back (mtg_cube_draft PLAN 3.4), takes it back; each loses state, so a second tap confirms it, as on
@@ -889,7 +889,6 @@ class PanelApp:
             # the pick below belongs to this pack: the table checks the robot is where the draft is
             ui.draw_text(surface, self.font, position, ui.FACE_TEXT, (strip.left, y), max_width=strip.width)
             y += self.font.get_linesize() + mm(1)
-        picked = None
         if pick is not None:
             text, colour, large = pick
             small = self.small_font.get_linesize()
@@ -923,7 +922,6 @@ class PanelApp:
                 ui.draw_text(surface, font, text_line, colour, (strip.left, y), max_width=strip.width)
                 y += font.get_linesize()
             y += mm(2)
-            picked = text if large else None
         if note is not None and y + self.small_font.get_linesize() // 2 <= foot - mm(1):
             for text in ui.wrap_text(self.small_font, note, strip.width, max_lines=2):
                 ui.draw_text(surface, self.small_font, text, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
@@ -933,18 +931,6 @@ class PanelApp:
             for text in draft_screen.wrap_parts(self.small_font, line.split(' · '), strip.width, max_lines=2):
                 ui.draw_text(surface, self.small_font, text, ui.FACE_DIM, (strip.left, y), max_width=strip.width)
                 y += self.small_font.get_linesize()
-            y += mm(1)
-        line_height = self.small_font.get_linesize()
-        for index, name in enumerate(names):
-            if y + line_height // 2 > foot - mm(1):
-                break  # not even the count of the rest fits
-            if y + line_height + line_height // 2 > foot - mm(1) and index < len(names) - 1:
-                ui.draw_text(surface, self.small_font, f'+ {len(names) - index} more', ui.FACE_DIM,
-                             (strip.left, y), max_width=strip.width)
-                break
-            colour = draft_screen.PICK_COLOUR if name == picked else ui.FACE_TEXT
-            ui.draw_text(surface, self.small_font, name, colour, (strip.left, y), max_width=strip.width)
-            y += line_height
         self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
         self.present_full()
         self.drawn_key = key

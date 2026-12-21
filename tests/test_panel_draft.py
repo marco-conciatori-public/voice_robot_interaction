@@ -113,14 +113,14 @@ def test_the_state_says_whether_a_look_can_be_asked_for(draft, jetson_up, link, 
         assert draft['error'] in text
 
 
-def test_the_last_look_in_one_line_and_its_names():
-    assert draft_screen.summary(READY) == ('2 cards · 1 unreadable · 4.2 s', ['Black Lotus', 'Sol Ring'])
+def test_the_last_look_in_one_line():
+    assert draft_screen.summary(READY) == '2 cards · 1 unreadable · 4.2 s'
     one = {'last_look': {'mat_found': True, 'cards': ['Sol Ring'], 'unreadable': 0, 'seconds': 3.0}}
-    assert draft_screen.summary(one) == ('1 card · 3.0 s', ['Sol Ring'])
+    assert draft_screen.summary(one) == '1 card · 3.0 s'
     lost = {'last_look': {'mat_found': False, 'cards': [], 'unreadable': 0, 'seconds': 0.6}}
-    assert draft_screen.summary(lost) == ('mat not found · 0.6 s', [])
-    assert draft_screen.summary({'last_look': None}) == ('', [])
-    assert draft_screen.summary(None) == ('', [])
+    assert draft_screen.summary(lost) == 'mat not found · 0.6 s'
+    assert draft_screen.summary({'last_look': None}) == ''
+    assert draft_screen.summary(None) == ''
 
 
 # ---------------------------------------------------------------------------------------------- the screen
@@ -238,7 +238,7 @@ def test_a_look_taken_back_says_which_and_what_to_do():
     assert draft_screen.position(TAKEN_BACK) == 'Pack 1 · pick 3'
     assert draft_screen.pick(TAKEN_BACK) == ('Taken back', ui.YELLOW, False)
     assert draft_screen.note(TAKEN_BACK) == 'Put the pack right, then LOOK.'
-    assert draft_screen.summary(TAKEN_BACK) == ('', [])
+    assert draft_screen.summary(TAKEN_BACK) == ''
     assert draft_screen.pick(dict(TAKEN_BACK, state=panel.DRAFT_LOOKING)) is None
     assert draft_screen.pick(READY) != draft_screen.pick(TAKEN_BACK)
 
@@ -305,25 +305,13 @@ def test_no_text_on_the_drafting_screen_is_cut(monkeypatch, rotation, draft):
     assert not cut, cut
 
 
-def test_a_long_look_ends_in_a_count_of_what_did_not_fit():
-    names = [f'Card number {index}' for index in range(40)]
-    app = drafting_app(draft=dict(READY, last_look=dict(READY['last_look'], cards=names)))
-    drawn = []
-    original = ui.draw_text
-
-    def spy(surface, font, text, *args, **kwargs):
-        drawn.append(text)
-        return original(surface, font, text, *args, **kwargs)
-
-    ui.draw_text = spy
-    try:
-        app.draw()
-    finally:
-        ui.draw_text = original
-    assert 'Card number 0' in drawn and 'Card number 39' not in drawn
-    more = [text for text in drawn if text.startswith('+ ')]
-    shown = [text for text in drawn if text.startswith('Card number')]
-    assert more == [f'+ {40 - len(shown)} more']
+@pytest.mark.parametrize('rotation', [90, 0])
+@pytest.mark.parametrize('state', [panel.DRAFT_READY, panel.DRAFT_LOOKING])
+def test_the_strip_does_not_list_the_cards_of_the_last_look(rotation, state):
+    """It held a few of them at best, and while looking they were the pack before's: the picture has them all."""
+    drawn = [text for text, _ in drawn_texts(drafting_app(draft=dict(READY, state=state), rotation=rotation))]
+    assert 'Black Lotus' not in drawn and 'Sol Ring' not in drawn
+    assert any(text.startswith('2 cards') for text in drawn)
 
 
 def test_the_screen_is_drawn_again_only_when_something_in_it_changed():
@@ -411,24 +399,12 @@ def drawn_texts(app):
     return drawn
 
 
-def test_the_strip_shows_the_pick_and_marks_it_in_the_list():
-    """In portrait, where the strip has room for the list under a two-line name."""
-    drawn = drawn_texts(drafting_app(draft=PICKED, rotation=0))
-    colour = tuple(panel.PICK_COLOUR)
-    picked = [text for text, text_colour in drawn if text_colour == colour]
-    # the name, wrapped or not, then the same name in the list of what was read
-    assert ' '.join(picked[:-1]) == 'Brazen Borrower' and picked[-1] == 'Brazen Borrower'
-    assert ('Sol Ring', tuple(ui.FACE_TEXT)) in drawn
-    assert ('Pack 3 · pick 14', tuple(ui.FACE_TEXT)) in drawn
-
-
-def test_in_landscape_the_pick_and_its_pack_come_before_the_list():
-    """The strip is a fifth of the screen there: under a two-line name, NEW DRAFT leaves the list only its count."""
-    drawn = drawn_texts(drafting_app(draft=PICKED))
+@pytest.mark.parametrize('rotation', [90, 0])
+def test_the_strip_shows_the_pick_and_its_pack(rotation):
+    drawn = drawn_texts(drafting_app(draft=PICKED, rotation=rotation))
     picked = [text for text, text_colour in drawn if text_colour == tuple(panel.PICK_COLOUR)]
     assert ' '.join(picked) == 'Brazen Borrower'
     assert ('Pack 3 · pick 14', tuple(ui.FACE_TEXT)) in drawn
-    assert ('+ 2 more', tuple(ui.FACE_DIM)) in drawn
 
 
 def test_the_screen_is_drawn_again_when_the_pick_changes():
@@ -487,10 +463,10 @@ def test_players_not_known_show_as_a_question_mark():
     assert draft_screen.players(dict(NOT_STARTED, state=panel.DRAFT_PARKING)) == '8'
 
 
-def test_a_look_in_doubt_says_why_in_red_and_what_to_do_and_hides_the_list():
+def test_a_look_in_doubt_says_why_in_red_and_what_to_do():
     assert draft_screen.pick(DOUBTED) == (LONG_DOUBT, ui.RED, False)
     assert draft_screen.note(DOUBTED) == 'Check, then LOOK.'
-    assert draft_screen.summary(DOUBTED) == ('2 cards · 4.2 s · 8 players', [])
+    assert draft_screen.summary(DOUBTED) == '2 cards · 4.2 s · 8 players'
 
 
 def test_a_pick_taken_out_already_or_a_doubt_checked_says_so_under_the_pick():
@@ -498,16 +474,15 @@ def test_a_pick_taken_out_already_or_a_doubt_checked_says_so_under_the_pick():
     assert draft_screen.note(TAKEN) == 'Already taken out of this pack: pass it on.'
     assert draft_screen.pick(CONFIRMED) == ('Brazen Borrower', draft_screen.PICK_COLOUR, True)
     assert draft_screen.note(CONFIRMED) == 'Checked at the table: going on.'
-    assert draft_screen.summary(CONFIRMED)[1] == FIFTEEN
     assert draft_screen.note(PICKED) is None
 
 
 def test_the_players_join_the_summary_once_the_draft_has_started():
     look = dict(PICKED, started=True)
-    assert draft_screen.summary(dict(look, players=8))[0] == '2 cards · 4.2 s · 8 players'
-    assert draft_screen.summary(dict(look, players=1))[0] == '2 cards · 4.2 s · 1 player'
-    assert draft_screen.summary(dict(look, players=None))[0] == '2 cards · 4.2 s · players not known'
-    assert draft_screen.summary(dict(look, players=8, started=False))[0] == '2 cards · 4.2 s'
+    assert draft_screen.summary(dict(look, players=8)) == '2 cards · 4.2 s · 8 players'
+    assert draft_screen.summary(dict(look, players=1)) == '2 cards · 4.2 s · 1 player'
+    assert draft_screen.summary(dict(look, players=None)) == '2 cards · 4.2 s · players not known'
+    assert draft_screen.summary(dict(look, players=8, started=False)) == '2 cards · 4.2 s'
 
 
 def test_the_summary_breaks_only_between_its_parts():
@@ -521,7 +496,7 @@ def test_the_summary_breaks_only_between_its_parts():
 @pytest.mark.parametrize('draft', [PICKED, NOT_STARTED, FIRST_DOUBTED, DOUBTED, TAKEN, CONFIRMED, TAKEN_BACK,
                                    PICKED_STARTED, SPOTTED, RESUMED])
 def test_nothing_in_the_strip_runs_into_the_buttons_at_its_foot(rotation, draft):
-    """Seen in a rendering: with the players in the summary, '+ 14 more' was drawn over NEW DRAFT's top."""
+    """Seen in a rendering: with the players in the summary, the last line was drawn over NEW DRAFT's top."""
     app = drafting_app(draft=draft, rotation=rotation)
     placed = []
     original = ui.draw_text

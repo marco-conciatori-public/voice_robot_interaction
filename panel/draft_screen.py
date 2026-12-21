@@ -7,9 +7,9 @@ the mat seen from above, warped to the A3 sheet's proportions, with the cards re
 could not read in red), and a strip on the other, drawn here from the status: the drafting's state (while parking,
 the one thing to do about it), the Look button ("look and choose", sent to the RDK X3, which forwards it to the
 Jetson), the pick's name in large type, in the colour of its outline on the picture (mtg_cube_draft PLAN 2.5,
-DESIGN 7), and what the last look read, in the picture's reading order. In landscape the mat takes the screen's
-height at the sheet's proportions, so the picture fills it, and the strip the rest, about a fifth; in portrait the
-mat is on top.
+DESIGN 7), and one line on the last look; the cards' names are on the picture, once it is tapped. In landscape the
+mat takes the screen's height at the sheet's proportions, so the picture fills it, and the strip the rest, about a
+fifth; in portrait the mat is on top.
 
 Only layout and words here, so they are tested without drawing.
 """
@@ -86,16 +86,14 @@ def describe(draft, jetson_up: bool, command_link) -> tuple:
     return f'{state}', ui.YELLOW, False
 
 
-def summary(draft) -> tuple:
-    """(one line on the last look, the names it read), ('', []) before the first."""
+def summary(draft) -> str:
+    """One line on the last look, '' before the first. No names: the picture has them on its cards (spots)."""
     look = draft.get('last_look') if isinstance(draft, dict) else None
     if not isinstance(look, dict):
-        return '', []
+        return ''
     if not look.get('mat_found'):
-        return f'mat not found · {look.get("seconds", 0):.1f} s', []
-    cards = list(look.get('cards') or [])
-    # in doubt, the red outlines on the picture are what to look at: the list would only push the reason off
-    listed = [] if look.get('doubt') and not look.get('confirmed') else cards
+        return f'mat not found · {look.get("seconds", 0):.1f} s'
+    cards = look.get('cards') or []
     words = [f'{len(cards)} card{"" if len(cards) == 1 else "s"}']
     if look.get('unreadable'):
         words.append(f'{look["unreadable"]} unreadable')
@@ -104,7 +102,7 @@ def summary(draft) -> tuple:
         # set before the first look and checked by every pack back since (mtg_cube_draft PLAN 3.3)
         count = draft.get('players')
         words.append(f'{count} player{"" if count == 1 else "s"}' if count else 'players not known')
-    return ' · '.join(words), listed
+    return ' · '.join(words)
 
 
 def pick(draft):
