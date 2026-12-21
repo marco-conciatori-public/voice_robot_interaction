@@ -144,6 +144,40 @@ def test_the_app_pages_stay_the_app_pages_while_drafting():
     assert not app.draft_frames._wanted.is_set()
 
 
+@pytest.mark.parametrize('before', [ROBOT, dict(DRAFTING, sub_mode=panel.SUB_MODE_VISION)])
+@pytest.mark.parametrize('idle', [EYES, HUD])
+def test_entering_the_drafting_shows_it_at_once_over_the_app_s_pages(before, idle):
+    """The mode is changed from the Controls page, which would otherwise stay for app_timeout seconds."""
+    app = drafting_app(mode=idle, robot=before)
+    app.screen.open_app(time.monotonic())
+    app.update_screen()
+    assert app.screen.mode == APP
+
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=DRAFTING))
+    app.update_screen()
+    app.draw()
+
+    assert app.screen.mode == idle and app.drawn_key[0] == 'draft'
+    assert app.draft_frames._wanted.is_set()
+
+
+def test_the_app_opened_while_drafting_stays_even_past_a_lost_link():
+    """Only entering switches the screen: the X would be no use otherwise, nor would the app while a link drops."""
+    app = drafting_app()
+    app.update_screen()
+    app.draw()
+    tap(app, buttons(app)[draft_screen.CLOSE_KEY].rect.center)
+    app.update_screen()
+    assert app.screen.mode == APP
+
+    link = app.app_link
+    app.app_link = FakeLink('main_app', None)
+    app.update_screen()
+    app.app_link = link
+    app.update_screen()
+    assert app.screen.mode == APP
+
+
 def test_in_the_vision_sub_mode_the_eyes_are_back():
     app = drafting_app(robot=dict(DRAFTING, sub_mode=panel.SUB_MODE_VISION))
     app.update_screen()
@@ -160,13 +194,28 @@ def test_look_asks_the_rdk_x3_and_stays_on_the_drafting_screen():
     assert app.screen.mode == EYES
 
 
-def test_look_is_off_until_the_drafting_is_ready_and_a_tap_there_opens_the_app():
+def test_look_is_off_until_the_drafting_is_ready_and_takes_no_tap():
     app = drafting_app(draft={'state': panel.DRAFT_STARTING, 'error': None, 'look_count': 0, 'last_look': None})
     app.draw()
     look = buttons(app)[draft_screen.LOOK_KEY]
     assert not look.enabled
     tap(app, look.rect.center)
-    assert app.app_link.sent == [] and app.screen.mode == APP
+    assert app.app_link.sent == [] and app.screen.mode == EYES
+
+
+@pytest.mark.parametrize('rotation', [90, 0])
+def test_a_tap_beside_a_button_does_nothing(rotation):
+    """It opened the app, whose STOP lies where the strip is: tapping the players' + quickly, one tap beside it and the
+    next one left the drafting (at the robot, 2026-12-21)."""
+    app = drafting_app(draft=dict(NOT_STARTED, players=draft_screen.MAX_PLAYERS), rotation=rotation)
+    app.draw()
+    more = buttons(app)[draft_screen.MORE_PLAYERS_KEY].rect
+    for point in ((more.centerx, more.top - 8), (more.left - 8, more.centery), (more.centerx, more.bottom + 8)):
+        assert not any(button.hit(point) for button in app.buttons)
+        for _ in range(2):
+            tap(app, point)
+            app.draw()
+        assert app.app_link.sent == [] and app.screen.mode == EYES
 
 
 def test_the_drafting_frame_is_shown_whole_in_the_mat_area():
@@ -441,7 +490,7 @@ def test_at_the_fewest_and_the_most_players_the_button_is_grey_and_takes_no_tap(
     app.draw()
     assert not buttons(app)[grey].enabled and buttons(app)[other].enabled
     tap(app, buttons(app)[grey].rect.center)
-    assert app.app_link.sent == [] and app.screen.mode == EYES  # nor does it open the app, as beside the buttons
+    assert app.app_link.sent == [] and app.screen.mode == EYES
     app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=dict(NOT_STARTED, players=before)))
     app.draw()
     assert buttons(app)[grey].enabled and buttons(app)[other].enabled
@@ -557,17 +606,18 @@ def test_a_tap_on_the_picture_writes_the_names_on_the_cards_and_another_takes_th
     assert '?' not in [text for text, _ in drawn_texts(app)]
 
 
-def test_with_no_names_to_show_a_tap_on_the_picture_opens_the_app_as_before():
+def test_with_no_names_to_show_a_tap_on_the_picture_does_nothing():
     app = with_picture(drafting_app(draft=PARKING))
     app.draw()
     assert draft_screen.NAMES_KEY not in buttons(app)
     mat = draft_screen.layout(app.face_area(), app.geometry.mm)['mat']
     tap(app, mat.center)
-    assert app.screen.mode == APP
+    assert app.app_link.sent == [] and app.screen.mode == EYES
 
 
-@pytest.mark.parametrize('draft', [SPOTTED, PARKING])
-def test_the_x_in_the_picture_s_corner_opens_the_app(draft):
+@pytest.mark.parametrize('draft', [SPOTTED, PARKING, None, {'state': panel.DRAFT_ERROR, 'error': 'no hash database'}])
+def test_the_x_opens_the_app_whatever_the_drafting_does(draft):
+    """The only way to the app from the drafting screen, so it has to be there always."""
     app = with_picture(drafting_app(draft=draft))
     app.draw()
     close = buttons(app)[draft_screen.CLOSE_KEY]

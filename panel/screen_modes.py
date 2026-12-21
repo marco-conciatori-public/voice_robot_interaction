@@ -7,7 +7,8 @@ What the touch panel shows, and when (panel_app.py draws it):
   sleep  the eyes close, then the display goes off
 
 Eyes and HUD are the "idle displays": the Eyes and HUD buttons choose which one, and it shows whenever the app is
-left alone. A touch on the idle display opens the app; app_timeout seconds without a touch bring the idle display
+left alone. A touch on the idle display opens the app (the drafting screen, which takes its place while the robot
+drafts, has a button for it: panel_app.py); app_timeout seconds without a touch bring the idle display
 back. With no touch and no robot activity (a command from any controller, the wheels turning, the voice, a
 target in view, the autonomous mode) for sleep_after seconds the screen falls asleep: the eyes close for
 sleep_animation seconds, then the display is switched off. Falling asleep ends the HUD, which costs the most to

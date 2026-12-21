@@ -12,7 +12,8 @@ What it shows (panel/screen_modes.py): by default the robot's face, mantis eyes 
 touch opens the app's pages; 20 s without a touch bring the face back. With nothing happening for 2 minutes (the
 autonomous mode counts as something happening) the eyes close and the display goes off. While the robot drafts
 cards (the autonomous mode's drafting sub-mode) the drafting screen takes the place of both, with its Look button
-(panel/draft_screen.py).
+(panel/draft_screen.py); it shows as soon as the drafting is entered, over the app's pages too, and only its X opens
+them.
 
 Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's; a list
 longer than the page scrolls with a finger), System (log, restart, reboots, shutdown).
@@ -279,6 +280,7 @@ class PanelApp:
         self.draft_frames.start()
         self.draft_surface = None
         self.draft_names = False  # the card names written on the drafting picture, toggled by a tap on it
+        self.was_drafting = None  # at the last robot status, None before the first: entering it shows its screen
         self.draft_frame_time = None
         self.frame_surface = None  # the last arm camera frame, converted for fast blits
         self.frame_time = None
@@ -441,8 +443,11 @@ class PanelApp:
                 button = self.button_at(event.pos)
                 if button is None and self.screen.mode in screen_modes.IDLE_DISPLAYS:
                     # a touch on the face or the HUD (not on a popup) opens the app; its release then finds no
-                    # pressed button, so it does not tap whatever is under the finger in the app
-                    self.screen.open_app(now)
+                    # pressed button, so it does not tap whatever is under the finger in the app. Not on the drafting
+                    # screen, which has an X for it: the app's STOP lies where its buttons are, so of two quick taps,
+                    # one beside a button and the next left the drafting (at the robot, 2026-12-21)
+                    if not self.drafting():
+                        self.screen.open_app(now)
                 elif button is None and self.screen.mode == APP:
                     self.start_drag(self.logical_point(event.pos))
                 self.pressed_key = button.key if button is not None else None
@@ -876,9 +881,6 @@ class PanelApp:
                           action=lambda: self.send(self.app_link, panel.CMD_DRAFT_MORE_PLAYERS))]
             ui.draw_text(surface, self.medium_font, players, ui.FACE_TEXT, row.center, 'centre', row.width - 2 * side)
             y = row.bottom + mm(2)
-            if can_look and limit is not None:
-                # under the grey one, not seen: a tap too many on the way there would open the app otherwise
-                self.buttons.insert(0, ui.Button(draft_screen.PLAYERS_LIMIT_KEY, limit, '', action=lambda: None))
         self.buttons.append(ui.Button(draft_screen.CLOSE_KEY, close, 'X',
                                       action=lambda: self.screen.open_app(time.monotonic())))
         self.draw_buttons()
@@ -994,6 +996,11 @@ class PanelApp:
                 self.screen.note_activity(now)
             if robot.get('mode') == panel.MODE_AUTONOMOUS:
                 self.screen.note_activity(now)  # awake for as long as the robot drives itself, or drafts
+            drafting = self.drafting()
+            if drafting and self.was_drafting is False and self.screen.mode == APP:
+                # entered from the Controls page: what to do next, the parking, is on the drafting screen
+                self.show_display(self.screen.idle_display)
+            self.was_drafting = drafting
         if isinstance(voice, dict) and voice.get('state') not in (None, 'idle'):
             self.screen.note_activity(now)
         if self.mood.name == 'speaking':
