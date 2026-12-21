@@ -280,6 +280,7 @@ class PanelApp:
         self.draft_frames.start()
         self.draft_surface = None
         self.draft_names = False  # the card names written on the drafting picture, toggled by a tap on it
+        self.work_bar = None  # where the drafting screen's bar moves while the robot works, None while it does not
         self.was_drafting = None  # at the last robot status, None before the first: entering it shows its screen
         self.draft_frame_time = None
         self.frame_surface = None  # the last arm camera frame, converted for fast blits
@@ -761,15 +762,16 @@ class PanelApp:
 
     def draw_draft_screen(self) -> None:
         """The mat as the drafting last saw it, and the strip: state, Look, the last look. Drawn again only when
-        something in it changed."""
+        something in it changed; while the robot works, only its bar otherwise."""
         mm = self.geometry.mm
         area = self.face_area()
         rects = draft_screen.layout(area, mm)
         draft = get(self.jetson_link.status(), 'draft')
         robot = get(self.app_link.status(), 'robot') or {}
-        state_text, state_colour, can_look = draft_screen.describe(
-            draft, jetson_up=self.jetson_link.state() != status_link.STATE_DOWN,
-            command_link=robot.get('jetson_command_link'))
+        links = {'jetson_up': self.jetson_link.state() != status_link.STATE_DOWN,
+                 'command_link': robot.get('jetson_command_link')}
+        state_text, state_colour, can_look = draft_screen.describe(draft, **links)
+        working = draft_screen.working(draft, **links)
         line = draft_screen.summary(draft)
         pick = draft_screen.pick(draft)
         position = draft_screen.position(draft)
@@ -788,10 +790,13 @@ class PanelApp:
         self.flash = {key: until for key, until in self.flash.items() if until > now}
         if self.popup is not None and now > self.popup[2]:
             self.popup = None
-        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, line, pick, position, note, players, new_label,
-               undo_label, undoable, tuple(spots), self.draft_names,
+        key = ('draft', area.size, self.draft_frame_time, state_text, can_look, working, line, pick, position, note,
+               players, new_label, undo_label, undoable, tuple(spots), self.draft_names,
                self.pressed_key, tuple(sorted(self.flash)), self.popup, self.screen_state())
         if key == self.drawn_key:
+            if self.work_bar is not None and self.popup is None:  # a popup may lie over it
+                self.draw_work_bar(now)
+                self.present_areas([self.work_bar])
             return
 
         surface = self.surface
@@ -884,6 +889,11 @@ class PanelApp:
         self.buttons.append(ui.Button(draft_screen.CLOSE_KEY, close, 'X',
                                       action=lambda: self.screen.open_app(time.monotonic())))
         self.draw_buttons()
+        # along the foot of LOOK, grey meanwhile: where one looks for whether it can be tapped, under its label
+        self.work_bar = pygame.Rect(look.left + mm(1.5), look.bottom - mm(3), look.width - 2 * mm(1.5),
+                                    mm(1.5)) if working else None
+        if working:
+            self.draw_work_bar(now)
         if spots and self.draft_surface is not None:
             # the picture itself, not drawn: listed after the X, which takes a tap on its corner first
             self.buttons.append(ui.Button(draft_screen.NAMES_KEY, picture, '', action=self.toggle_card_names))
@@ -936,6 +946,11 @@ class PanelApp:
         self.draw_popup(area.inflate(-2 * mm(6), -2 * mm(6)), mm(1.2))
         self.present_full()
         self.drawn_key = key
+
+    def draw_work_bar(self, now: float) -> None:
+        radius = self.work_bar.height // 2
+        pygame.draw.rect(self.surface, ui.PANEL, self.work_bar, border_radius=radius)
+        pygame.draw.rect(self.surface, ui.YELLOW, draft_screen.work_bar_lit(self.work_bar, now), border_radius=radius)
 
     def toggle_card_names(self) -> None:
         self.draft_names = not self.draft_names

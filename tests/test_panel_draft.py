@@ -375,6 +375,67 @@ def test_the_screen_is_drawn_again_only_when_something_in_it_changed():
     assert presented == [1]
 
 
+@pytest.mark.parametrize('draft, jetson_up, link, expected', [
+    ({'state': panel.DRAFT_STARTING}, True, True, True),
+    ({'state': panel.DRAFT_LOOKING}, True, True, True),
+    (READY, True, True, False),
+    (PARKING, True, True, False),  # the table's turn: the camera is live, and LOOK can be tapped
+    ({'state': panel.DRAFT_ERROR, 'error': 'no camera'}, True, True, False),
+    (None, True, True, False),  # not started, maybe never
+    ({'state': panel.DRAFT_LOOKING}, False, True, False),  # the last state heard from an app that is down
+    ({'state': panel.DRAFT_LOOKING}, True, False, False),
+])
+def test_the_robot_is_at_work_while_starting_and_looking_only(draft, jetson_up, link, expected):
+    assert draft_screen.working(draft, jetson_up=jetson_up, command_link=link) is expected
+
+
+@pytest.mark.parametrize('rotation', [90, 0])
+def test_a_bar_moves_on_the_grey_look_button_while_the_robot_works(monkeypatch, rotation):
+    """The rest of the screen is not drawn again for it: the Jetson is busy reading the cards."""
+    app = drafting_app(draft=dict(READY, state=panel.DRAFT_LOOKING), rotation=rotation)
+    now = [1000.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+    full, parts = [], []
+    monkeypatch.setattr(app, 'present_full', lambda: full.append(1))
+    monkeypatch.setattr(app, 'present_areas', lambda rects: parts.extend(rects))
+    app.draw()
+    bar = app.work_bar
+    assert buttons(app)[draft_screen.LOOK_KEY].rect.contains(bar) and full == [1]
+
+    def lit():
+        return [x for x in range(bar.left, bar.right) if app.surface.get_at((x, bar.centery))[:3] == ui.YELLOW]
+
+    places = [lit()]
+    for _ in range(3):
+        now[0] += 0.2
+        app.draw()
+        places.append(lit())
+    assert full == [1] and parts == [bar] * 3
+    assert all(places) and len({tuple(place) for place in places}) == 4
+    for step in range(60):  # never out of the bar, nor gone from it, at any moment
+        now[0] = 1000.0 + step * 0.07
+        app.draw()
+        assert len(lit()) >= bar.width // 4
+
+    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=READY))
+    app.draw()
+    assert app.work_bar is None and full == [1, 1]
+    parts.clear()
+    now[0] += 0.2
+    app.draw()
+    assert parts == [] and full == [1, 1]
+
+
+def test_the_bar_does_not_draw_over_a_popup(monkeypatch):
+    app = drafting_app(draft=dict(READY, state=panel.DRAFT_LOOKING))
+    app.show_popup('UNDO failed: not connected', ui.RED)
+    parts = []
+    monkeypatch.setattr(app, 'present_areas', lambda rects: parts.extend(rects))
+    app.draw()
+    app.draw()
+    assert parts == []
+
+
 def test_the_autonomous_mode_keeps_the_screen_awake_while_drafting(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(time, 'monotonic', lambda: now[0])

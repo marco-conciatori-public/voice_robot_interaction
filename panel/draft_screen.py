@@ -38,6 +38,7 @@ MORE_PLAYERS_KEY = 'draft_more_players'
 # mtg_cube_draft's draft_state.MAX_PLAYERS, which the panel's program does not import; a test holds the two together
 MAX_PLAYERS = 16
 PICK_COLOUR = panel.PICK_COLOUR
+WORK_BAR_PERIOD = 2.0  # seconds, there and back
 
 
 def layout(area, mm) -> dict:
@@ -83,6 +84,23 @@ def describe(draft, jetson_up: bool, command_link) -> tuple:
     if state == panel.DRAFT_ERROR:
         return f'error: {draft.get("error") or "unknown"}', ui.RED, False
     return f'{state}', ui.YELLOW, False
+
+
+def working(draft, jetson_up: bool, command_link) -> bool:
+    """The robot is busy and the table has only to wait: starting (the focus alone takes some 12 s) or looking (8 to
+    16 s). The panel then moves a bar on the grey Look button, since a still screen with its buttons grey looks stuck
+    (Marco, 2026-12-21). Never on an old state, with the Jetson down or out of reach: nothing may be going on there."""
+    return (bool(jetson_up) and command_link is not False and isinstance(draft, dict)
+            and draft.get('state') in (panel.DRAFT_STARTING, panel.DRAFT_LOOKING))
+
+
+def work_bar_lit(bar, now: float) -> pygame.Rect:
+    """The lit part of the bar at now (time.monotonic()), a third of it going from end to end and back. It says that
+    the robot works, not how far it is: a look takes twice as long as another, so a bar filling up would be a guess."""
+    lit = pygame.Rect(bar.left, bar.top, bar.width // 3, bar.height)
+    along = (1 - math.cos(2 * math.pi * (now % WORK_BAR_PERIOD) / WORK_BAR_PERIOD)) / 2  # slower at the ends
+    lit.left += round(along * (bar.width - lit.width))
+    return lit
 
 
 def summary(draft) -> str:
