@@ -455,16 +455,20 @@ def test_until_the_first_look_the_strip_offers_the_players():
     assert app.app_link.sent == [(panel.CMD_DRAFT_MORE_PLAYERS, None), (panel.CMD_DRAFT_FEWER_PLAYERS, None)]
 
 
-def test_with_one_player_the_minus_is_grey_and_takes_no_tap():
-    app = drafting_app(draft=dict(NOT_STARTED, players=1))
+@pytest.mark.parametrize('limit, before, grey, other', [
+    (1, 2, draft_screen.FEWER_PLAYERS_KEY, draft_screen.MORE_PLAYERS_KEY),
+    (draft_screen.MAX_PLAYERS, draft_screen.MAX_PLAYERS - 1, draft_screen.MORE_PLAYERS_KEY,
+     draft_screen.FEWER_PLAYERS_KEY),
+])
+def test_at_the_fewest_and_the_most_players_the_button_is_grey_and_takes_no_tap(limit, before, grey, other):
+    app = drafting_app(draft=dict(NOT_STARTED, players=limit))
     app.draw()
-    fewer, more = buttons(app)[draft_screen.FEWER_PLAYERS_KEY], buttons(app)[draft_screen.MORE_PLAYERS_KEY]
-    assert not fewer.enabled and more.enabled
-    tap(app, fewer.rect.center)
+    assert not buttons(app)[grey].enabled and buttons(app)[other].enabled
+    tap(app, buttons(app)[grey].rect.center)
     assert app.app_link.sent == [] and app.screen.mode == EYES  # nor does it open the app, as beside the buttons
-    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=dict(NOT_STARTED, players=2)))
+    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, draft=dict(NOT_STARTED, players=before)))
     app.draw()
-    assert buttons(app)[draft_screen.FEWER_PLAYERS_KEY].enabled
+    assert buttons(app)[grey].enabled and buttons(app)[other].enabled
 
 
 @pytest.mark.parametrize('draft', [

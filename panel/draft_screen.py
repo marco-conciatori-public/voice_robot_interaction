@@ -34,8 +34,10 @@ NAMES_KEY = 'draft_names'
 CLOSE_KEY = 'draft_close'
 NAMES_HINT = 'Tap the picture for the names'
 FEWER_PLAYERS_KEY = 'draft_fewer_players'
-NO_FEWER_PLAYERS_KEY = 'draft_no_fewer_players'
 MORE_PLAYERS_KEY = 'draft_more_players'
+PLAYERS_LIMIT_KEY = 'draft_players_limit'
+# mtg_cube_draft's draft_state.MAX_PLAYERS, which the panel's program does not import; a test holds the two together
+MAX_PLAYERS = 16
 PICK_COLOUR = panel.PICK_COLOUR
 
 

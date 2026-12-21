@@ -866,17 +866,19 @@ class PanelApp:
             side = min(mm(10), strip.width // 3)
             row = pygame.Rect(strip.left, y, strip.width, mm(7))
             fewer = pygame.Rect(row.left, row.top, side, row.height)
-            lowest = players == '1'  # the robot itself: no fewer
+            more = pygame.Rect(row.right - side, row.top, side, row.height)
+            # the one that can go no further, grey: '-' with the robot alone, '+' at the most the draft takes
+            limit = {'1': fewer, str(draft_screen.MAX_PLAYERS): more}.get(players)
             self.buttons += [
-                ui.Button(draft_screen.FEWER_PLAYERS_KEY, fewer, '-', enabled=can_look and not lowest,
+                ui.Button(draft_screen.FEWER_PLAYERS_KEY, fewer, '-', enabled=can_look and limit is not fewer,
                           action=lambda: self.send(self.app_link, panel.CMD_DRAFT_FEWER_PLAYERS)),
-                ui.Button(draft_screen.MORE_PLAYERS_KEY, pygame.Rect(row.right - side, row.top, side, row.height),
-                          '+', enabled=can_look, action=lambda: self.send(self.app_link, panel.CMD_DRAFT_MORE_PLAYERS))]
+                ui.Button(draft_screen.MORE_PLAYERS_KEY, more, '+', enabled=can_look and limit is not more,
+                          action=lambda: self.send(self.app_link, panel.CMD_DRAFT_MORE_PLAYERS))]
             ui.draw_text(surface, self.medium_font, players, ui.FACE_TEXT, row.center, 'centre', row.width - 2 * side)
             y = row.bottom + mm(2)
-            if can_look and lowest:
-                # under the grey '-', not seen: a tap too many on the way down to 1 would open the app otherwise
-                self.buttons.insert(0, ui.Button(draft_screen.NO_FEWER_PLAYERS_KEY, fewer, '', action=lambda: None))
+            if can_look and limit is not None:
+                # under the grey one, not seen: a tap too many on the way there would open the app otherwise
+                self.buttons.insert(0, ui.Button(draft_screen.PLAYERS_LIMIT_KEY, limit, '', action=lambda: None))
         self.buttons.append(ui.Button(draft_screen.CLOSE_KEY, close, 'X',
                                       action=lambda: self.screen.open_app(time.monotonic())))
         self.draw_buttons()

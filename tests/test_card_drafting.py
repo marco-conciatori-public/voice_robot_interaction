@@ -23,6 +23,7 @@ import pytest
 cv2 = pytest.importorskip('cv2')
 
 from robot_link import panel  # noqa: E402
+from panel import draft_screen  # noqa: E402
 from card_drafting import draft_service  # noqa: E402
 from card_drafting.draft_service import DraftService  # noqa: E402
 
@@ -510,11 +511,13 @@ def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(
     from mtg_cube_draft.runtime.parking import ParkingGuide
     from mtg_cube_draft.runtime.pick_engine import PickOrder
     from mtg_cube_draft.runtime.card_clips import CardClips
+    from mtg_cube_draft.runtime.draft_state import MAX_PLAYERS
     assert callable(focus_sweep.mat_region) and callable(CardRecogniser.locate)
     assert callable(ParkingGuide.check) and callable(ParkingGuide.target)
     assert PickOrder.from_config().cards  # the pick order is committed in the submodule, unlike the database
     # the clips are gitignored too, but a missing folder is only no clips yet: every pick shown and not said
     assert CardClips.from_config(sample_rate=24000).pcm('no such card') is None
+    assert draft_screen.MAX_PLAYERS == MAX_PLAYERS  # where the panel greys its '+'
 
 
 # ---------------------------------------------------------------------------------------------- parking and focus
