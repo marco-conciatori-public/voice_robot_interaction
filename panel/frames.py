@@ -3,7 +3,8 @@ Arm camera frames for the touch panel's HUD, from the Jetson main program's fram
 (ethernet_connection/panel_frame_server.py, robot_link.panel.JETSON_FRAME_PORT).
 
 Connected only while the HUD is shown (set_wanted): the server keeps the camera open for as long as a client is
-connected, and the camera is better closed when nobody looks. Each JPEG is decoded, darkened and scaled to the
+connected, and the camera is better closed when nobody looks. The Wi-Fi page's QR code screen has one too, which
+also keeps each JPEG as it came (keep_jpeg) for its QR code reader (qr_scanner.py). Each JPEG is decoded, darkened and scaled to the
 HUD's size in this thread, so the UI loop only blits it. In that order, at 32 bits a pixel and darkened by a blit
 of translucent black: ~20 ms a frame on the Jetson, against ~48 ms darkening the scaled 24-bit image.
 """
@@ -21,9 +22,10 @@ from robot_link import protocol
 
 class FrameClient:
     def __init__(self, host: str, port: int, retry_interval: float = 2.0, connect_timeout: float = 2.0,
-                 darken: float = 0.6, fit: str = 'cover', verbose: int = 0):
+                 darken: float = 0.6, fit: str = 'cover', keep_jpeg: bool = False, verbose: int = 0):
         """darken: the frames are multiplied by it, so the HUD drawn over them stays readable. fit: 'cover' crops
-        a frame to fill the size (the HUD), 'contain' shrinks it whole into it (the drafting screen's mat)."""
+        a frame to fill the size (the HUD), 'contain' shrinks it whole into it (the drafting screen's mat).
+        keep_jpeg: keep each frame's JPEG too (latest_jpeg)."""
         if fit not in ('cover', 'contain'):
             raise ValueError(f'fit must be cover or contain, got {fit!r}')
         self.fit = fit
@@ -32,11 +34,13 @@ class FrameClient:
         self.retry_interval = retry_interval
         self.connect_timeout = connect_timeout
         self.darken = darken
+        self.keep_jpeg = keep_jpeg
         self.verbose = verbose
         self._lock = threading.Lock()
         self._wanted = threading.Event()
         self._size = None
         self._frame = None  # (surface, monotonic time received)
+        self._jpeg = None  # (JPEG bytes, monotonic time received), with keep_jpeg
         self._count = 0  # frames received since connecting, for the frame rate
         self._connected_at = None
         self.error = None  # why there are no frames, for the HUD
@@ -62,6 +66,11 @@ class FrameClient:
         """(surface, monotonic time it arrived), or None."""
         with self._lock:
             return self._frame
+
+    def latest_jpeg(self):
+        """(JPEG bytes, monotonic time it arrived) of the last frame, or None. Only with keep_jpeg."""
+        with self._lock:
+            return self._jpeg
 
     def frame_rate(self):
         with self._lock:
@@ -96,7 +105,7 @@ class FrameClient:
                     except OSError:
                         pass
                 with self._lock:
-                    self._frame, self._connected_at = None, None
+                    self._frame, self._jpeg, self._connected_at = None, None, None
 
     def _receive(self, connection) -> None:
         while self._wanted.is_set():
@@ -108,6 +117,9 @@ class FrameClient:
             data = protocol.recv_message(connection)
             if data is None:
                 raise ConnectionResetError('frame server closed the connection')
+            if self.keep_jpeg:
+                with self._lock:
+                    self._jpeg = (data, time.monotonic())
             try:
                 image = pygame.image.load(io.BytesIO(data), 'frame.jpg')
             except pygame.error as e:

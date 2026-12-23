@@ -114,6 +114,15 @@ def fit_text(font, text: str, max_width: int) -> str:
     return text + '...'
 
 
+def fit_text_tail(font, text: str, max_width: int) -> str:
+    """text, its start replaced by '...' until it fits max_width pixels: the end of what is being typed."""
+    if font.size(text)[0] <= max_width:
+        return text
+    while text and font.size('...' + text)[0] > max_width:
+        text = text[1:]
+    return '...' + text
+
+
 def wrap_text(font, text: str, max_width: int, max_lines: int = 2) -> list:
     """text split into at most max_lines lines that fit max_width, breaking after a space or '_'
     ('yolo11s_640_480_edgetpu' -> ['yolo11s_640_480_', 'edgetpu']); the last line is cut if still too long."""

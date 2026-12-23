@@ -16,7 +16,10 @@ cards (the autonomous mode's drafting sub-mode) the drafting screen takes the pl
 them.
 
 Pages: Status, Controls, Threads (thread health of both main programs, the RDK X3's and the Jetson's; a list
-longer than the page scrolls with a finger), System (log, restart, reboots, shutdown).
+longer than the page scrolls with a finger), System (log, restart, reboots, shutdown), Wi-Fi (both boards join a
+network: chosen from the list, typed on the on-screen keyboard, or read from a phone's Wi-Fi QR code by the arm
+camera; panel/wifi_page.py, panel/keyboard.py, panel/qr_scanner.py). The keyboard and the QR code screen take the
+whole screen but STOP, and keep the app for wifi_app_timeout seconds without a touch, not app_timeout.
 Dangerous actions need a second tap within confirm_timeout seconds. The System page's buttons also act on the
 Jetson itself (jetson_actions): Restart app restarts the main program on both boards, Reboot Jetson; with the
 RDK X3 unreachable, Restart app and Shut down act on the Jetson alone.
@@ -40,7 +43,12 @@ import pygame  # noqa: E402
 from robot_link import panel  # noqa: E402
 from robot_link import config  # noqa: E402
 from robot_link.common import print_exception, root_disk_errors  # noqa: E402
+from robot_link import wifi  # noqa: E402
 from panel import ui  # noqa: E402
+from panel import keyboard  # noqa: E402
+from panel import wifi_page  # noqa: E402
+from panel.wifi_page import WifiFlow, JetsonWifi, RDK_X3, JETSON  # noqa: E402
+from panel.qr_scanner import QrScanner  # noqa: E402
 from panel import screen_modes  # noqa: E402
 from panel import draft_screen  # noqa: E402
 from panel.eyes import EyesAnimator, EyeSprites, draw_eyes, eyes_dirty  # noqa: E402
@@ -61,7 +69,8 @@ TAB_STATUS = 'Status'
 TAB_CONTROLS = 'Controls'
 TAB_THREADS = 'Threads'
 TAB_SYSTEM = 'System'
-TABS = (TAB_STATUS, TAB_CONTROLS, TAB_THREADS, TAB_SYSTEM)
+TAB_WIFI = 'Wi-Fi'
+TABS = (TAB_STATUS, TAB_CONTROLS, TAB_THREADS, TAB_SYSTEM, TAB_WIFI)
 
 UNKNOWN = '--'
 
@@ -91,6 +100,8 @@ COMMAND_LABELS = {
     panel.SUP_CMD_GET_LOG: 'Log',
     panel.SUP_CMD_REBOOT: 'Reboot RDK X3',
     panel.SUP_CMD_SHUTDOWN: 'Shut down',
+    panel.SUP_CMD_WIFI_SCAN: 'Wi-Fi scan',
+    panel.SUP_CMD_WIFI_CONNECT: 'Wi-Fi',
 }
 
 _STATE_ORDER = {'error': 0, 'warning': 1, 'stopped': 2, 'ok': 3}
@@ -278,6 +289,22 @@ class PanelApp:
                                         connect_timeout=parameters['connect_timeout'], darken=1.0, fit='contain',
                                         verbose=self.verbose)
         self.draft_frames.start()
+        # the Wi-Fi page: the RDK X3 through its supervisor, the Jetson here; the arm camera for the QR code screen,
+        # whole and undarkened, each JPEG kept for the QR code reader
+        boards = [RDK_X3] + ([JETSON] if parameters['jetson_actions'] else [])
+        self.wifi = WifiFlow(boards, join_timeout=parameters['wifi_join_timeout'])
+        self.jetson_wifi = JetsonWifi(parameters['jetson_wifi_interface'], enabled=JETSON in boards,
+                                      status_interval=parameters['wifi_status_interval'])
+        self.jetson_wifi.start()
+        self.qr_frames = FrameClient(parameters['jetson_frame_host'], parameters['jetson_frame_port'],
+                                     retry_interval=parameters['retry_interval'],
+                                     connect_timeout=parameters['connect_timeout'], darken=1.0, fit='contain',
+                                     keep_jpeg=True, verbose=self.verbose)
+        self.qr_frames.start()
+        self.qr = QrScanner(self.qr_frames, interval=parameters['qr_scan_interval'], verbose=self.verbose)
+        self.qr.start()
+        self.qr_surface = None
+        self.qr_frame_time = None
         self.draft_surface = None
         self.draft_names = False  # the card names written on the drafting picture, toggled by a tap on it
         self.work_bar = None  # where the drafting screen's bar moves while the robot works, None while it does not
@@ -307,6 +334,13 @@ class PanelApp:
             for result in link.pop_results():
                 name, key = self.pending.pop((link.name, result.get('id')), (result.get('command'), None))
                 label = COMMAND_LABELS.get(name, name)
+                if name in (panel.SUP_CMD_WIFI_SCAN, panel.SUP_CMD_WIFI_CONNECT):
+                    scan = name == panel.SUP_CMD_WIFI_SCAN
+                    data = result.get('data') or {}
+                    found = data.get('networks' if scan else 'status')
+                    self.wifi_result(RDK_X3, 'scan' if scan else 'connect', bool(result.get('ok')),
+                                     found if result.get('ok') else result.get('error'), result.get('id'))
+                    continue
                 if name == panel.SUP_CMD_GET_LOG:
                     if result.get('ok'):
                         self.log_lines = (result.get('data') or {}).get('lines') or []
@@ -566,7 +600,12 @@ class PanelApp:
         for button in self.buttons:
             if button.key in self.flash:
                 button.colour = ui.GREEN
-            font = self.big_font if button.key == 'stop' else self.font
+            if button.key == 'stop':
+                font = self.big_font
+            elif button.key.startswith('key_') and len(button.label) == 1:
+                font = self.medium_font  # a character on the keyboard
+            else:
+                font = self.font
             button.draw(self.surface, font, self.small_font, button.key == self.pressed_key, radius)
 
     def draw_app(self) -> None:
@@ -574,18 +613,26 @@ class PanelApp:
         self.surface.fill(ui.BACKGROUND)
         self.buttons = []
         areas = self.layout()
-        if self.landscape:
-            self.draw_nav(areas['nav'], areas['gap'])
+        whole = self.wifi.input is not None or self.wifi.qr_open
+        if whole:
+            # the keyboard or the QR code screen: everything but STOP
+            if self.wifi.input is not None:
+                self.draw_wifi_keyboard(self.whole_page_area(areas), areas['gap'])
+            else:
+                self.draw_wifi_qr(self.qr_areas(areas), areas['gap'])
         else:
-            self.draw_top_bar(areas['top'])
-            self.draw_tabs(areas['tabs'], areas['gap'])
-            self.add_display_buttons(areas['displays'], areas['gap'])
-        page = {TAB_STATUS: self.draw_status, TAB_CONTROLS: self.draw_controls,
-                TAB_THREADS: self.draw_threads, TAB_SYSTEM: self.draw_system}[self.tab]
-        page(areas['content'], areas['gap'])
+            if self.landscape:
+                self.draw_nav(areas['nav'], areas['gap'])
+            else:
+                self.draw_top_bar(areas['top'])
+                self.draw_tabs(areas['tabs'], areas['gap'])
+                self.add_display_buttons(areas['displays'], areas['gap'])
+            page = {TAB_STATUS: self.draw_status, TAB_CONTROLS: self.draw_controls, TAB_THREADS: self.draw_threads,
+                    TAB_SYSTEM: self.draw_system, TAB_WIFI: self.draw_wifi}[self.tab]
+            page(areas['content'], areas['gap'])
         self.buttons.append(self.stop_button(areas['stop']))
         self.draw_buttons()
-        if self.landscape:
+        if self.landscape and not whole:
             self.draw_link_alert(areas['content'])
         self.draw_popup(areas['content'], self.geometry.mm(1.2))
         self.present_full()
@@ -1020,8 +1067,17 @@ class PanelApp:
             self.screen.note_activity(now)
         if self.mood.name == 'speaking':
             self.screen.note_activity(now)
-        for change in self.screen.update(now):
+        # typing a password, holding a phone up to the camera or waiting for a join: the app stays longer
+        hold = self.wifi.input is not None or self.wifi.qr_open or self.wifi.joining()
+        for change in self.screen.update(now, app_timeout=self.p['wifi_app_timeout'] if hold else None):
             self.set_display_power(change == screen_modes.DISPLAY_ON)
+        if self.screen.mode != APP and (self.wifi.input is not None or self.wifi.qr_open):
+            # left alone even so: what was typed goes
+            self.wifi.close_input()
+            self.wifi.close_qr()
+        qr = self.screen.mode == APP and self.wifi.qr_open
+        self.qr_frames.set_wanted(qr, size=self.qr_areas()['picture'].size)
+        self.qr.set_active(qr)
         drafting = self.screen.mode in screen_modes.IDLE_DISPLAYS and self.drafting()
         self.frames.set_wanted(self.screen.mode == HUD and not drafting, size=self.face_area().size)
         self.draft_frames.set_wanted(drafting, size=draft_screen.layout(self.face_area(), self.geometry.mm)['mat'].size)
@@ -1156,6 +1212,8 @@ class PanelApp:
             self.thread_scroll = {}  # opens at the top, where the problems are
         if tab == TAB_SYSTEM:
             self.log_requested_at = None  # fetched again at once
+        if tab == TAB_WIFI:
+            self.open_wifi_page()
 
     def refresh_log_if_due(self) -> None:
         """The RDK X3 main app log of the System page: fetched when the page opens, then every log_refresh_interval
@@ -1615,6 +1673,356 @@ class PanelApp:
             return parts[2] + ' ' + parts[3].split(']: ', 1)[1]
         return line
 
+    # ------------------------------------------------------------------ Wi-Fi
+
+    def open_wifi_page(self) -> None:
+        """The Wi-Fi tab: the last join's outcome goes (it was seen), the boards scan again if the last scan is
+        old, and the Jetson's network is read."""
+        now = time.monotonic()
+        self.wifi.first = 0
+        if not self.wifi.joining():
+            self.wifi.job = None
+        last = self.wifi.last_scan()
+        if not self.wifi.scanning() and (last is None or now - last > self.p['wifi_rescan_after']):
+            self.wifi_scan()
+        self.jetson_wifi.want_status(now)
+
+    def wifi_status(self, board: str):
+        """A board's network (robot_link.wifi.status()), None when not known."""
+        return get(self.sup_link.status(), 'wifi') if board == RDK_X3 else self.jetson_wifi.status
+
+    def wifi_scan(self) -> None:
+        """Both boards scan: the RDK X3 through its supervisor, the Jetson here. The answers: wifi_result."""
+        now = time.monotonic()
+        self.wifi.first = 0
+        for board in self.wifi.boards:
+            if board == RDK_X3:
+                command_id = self.sup_link.send(panel.SUP_CMD_WIFI_SCAN)
+                self.wifi.scan_started(board, now, command_id)
+                if command_id is None:
+                    self.wifi.scan_failed(board, 'not reachable')
+            else:
+                self.wifi.scan_started(board, now)
+                self.jetson_wifi.scan()
+
+    def wifi_connect(self, ssid: str, password: str, security, hidden: bool) -> None:
+        """Both boards join the network: the RDK X3 through its supervisor (unless unreachable: then it is left as
+        it is, and says so), the Jetson here. Not with the RDK X3's hotspot on: it has its own button."""
+        robot = get(self.app_link.status(), 'robot')
+        if get(robot, 'hotspot') == 'active' or get(self.wifi_status(RDK_X3), 'mode') == wifi.MODE_HOTSPOT:
+            self.show_popup("The RDK X3's hotspot is on: turn it off first (Controls)", ui.YELLOW)
+            return
+        arguments = {'ssid': ssid, 'password': password, 'security': security, 'hidden': hidden}
+        parts = {}
+        for board in self.wifi.boards:
+            if board == RDK_X3:
+                command_id = self.sup_link.send(panel.SUP_CMD_WIFI_CONNECT, arguments)
+                parts[board] = ((wifi_page.JOINING, command_id) if command_id is not None
+                                else (wifi_page.SKIPPED, 'not reachable, not changed'))
+            else:
+                self.jetson_wifi.connect(**arguments)
+                parts[board] = (wifi_page.JOINING, None)
+        if self.verbose >= 1:
+            print(f'Joining the Wi-Fi network "{ssid}" on: {", ".join(self.wifi.boards)}')
+        self.wifi.job_started(ssid, parts, time.monotonic())
+        if not self.wifi.joining():
+            self.end_wifi_job()
+
+    def wifi_result(self, board: str, kind: str, ok: bool, data, command_id) -> None:
+        """A board's answer to a scan or a join: data is its networks or its status, or the reason it failed."""
+        if kind == 'scan':
+            if ok:
+                self.wifi.scan_done(board, data, command_id)
+            elif self.wifi.scan_failed(board, data, command_id):
+                self.show_popup(f'{board} scan: {data}', ui.YELLOW)
+            return
+        if self.wifi.job_result(board, ok, data, command_id):
+            self.end_wifi_job()
+
+    def end_wifi_job(self) -> None:
+        text, joined = self.wifi.job_summary()
+        if self.verbose >= 1:
+            print(f'Wi-Fi: {text}')
+        self.show_popup(text, ui.GREEN if joined else ui.RED)
+
+    def handle_wifi(self) -> None:
+        """The Jetson's answers, a join without an answer for too long, a QR code read by the camera, the Jetson's
+        network read again while the page shows."""
+        now = time.monotonic()
+        for kind, ok, data in self.jetson_wifi.results():
+            self.wifi_result(JETSON, kind, ok, data, None)
+        if self.wifi.job_expired(now):
+            self.end_wifi_job()
+        if self.screen.mode == APP and self.tab == TAB_WIFI:
+            self.jetson_wifi.want_status(now)
+        text = self.qr.found()
+        if text is None or not self.wifi.qr_open:
+            return
+        found = self.wifi.qr_read(text)
+        if found is None:
+            return
+        problem = wifi_page.unsupported(self.wifi.input.security)
+        if problem is not None:
+            self.wifi.close_input()
+            self.show_popup(f'{found["ssid"]}: {problem}', ui.RED)
+        else:
+            self.show_popup(f'QR code read: {found["ssid"]}', ui.GREEN)
+
+    def choose_network(self, network: dict) -> None:
+        """A network tapped in the list: its password on the keyboard, or, open, a second tap joins it."""
+        problem = wifi_page.unsupported(network['security'])
+        if problem is not None:
+            self.show_popup(f'{network["ssid"]}: {problem}', ui.YELLOW)
+            return
+        if not network['security']:
+            if self.confirmed('wifi_net_' + network['ssid']):
+                self.wifi_connect(network['ssid'], '', '', False)
+            return
+        self.wifi.open_password(network['ssid'], network['security'])
+        self.confirm_key = None
+
+    def submit_wifi_input(self) -> None:
+        join = self.wifi.submit()
+        if join is not None:
+            self.wifi_connect(*join)
+
+    def open_wifi_qr(self) -> None:
+        self.qr_surface, self.qr_frame_time = None, None
+        self.confirm_key = None
+        self.wifi.open_qr()
+
+    def whole_page_area(self, areas: dict):
+        """The screen less STOP (and, in portrait, less the bottom row STOP is in)."""
+        if self.landscape:
+            nav = areas['nav']
+            return pygame.Rect(nav.left, nav.top, areas['stop'].left - areas['gap'] - nav.left, nav.height)
+        top = areas['top']
+        return pygame.Rect(top.left, top.top, top.width, areas['stop'].top - areas['gap'] - top.top)
+
+    def qr_areas(self, areas: dict = None) -> dict:
+        """The QR code screen: the camera's picture and the side with what to do (below it in portrait)."""
+        areas = areas or self.layout()
+        whole = self.whole_page_area(areas)
+        mm, gap = self.geometry.mm, areas['gap']
+        if self.landscape:
+            side = pygame.Rect(whole.right - mm(34), whole.top, mm(34), whole.height)
+            picture = pygame.Rect(whole.left, whole.top, side.left - gap - whole.left, whole.height)
+        else:
+            side = pygame.Rect(whole.left, whole.bottom - mm(42), whole.width, mm(42))
+            picture = pygame.Rect(whole.left, whole.top, whole.width, side.top - gap - whole.top)
+        return {'picture': picture, 'side': side}
+
+    def wifi_board_line(self, board: str) -> tuple:
+        """(text, colour) of a board's row: its part of the join in progress, or of the last one if it did not
+        join; otherwise the network it is on."""
+        reachable = board != RDK_X3 or self.sup_link.state() != status_link.STATE_DOWN
+        live, kind = wifi_page.describe_status(self.wifi_status(board), reachable=reachable)
+        job = self.wifi.job
+        part = job['boards'].get(board) if job is not None else None
+        if part is not None and part['state'] == wifi_page.JOINING:
+            return f'joining {job["ssid"]}...', ui.YELLOW
+        if part is not None and part['state'] in (wifi_page.FAILED, wifi_page.SKIPPED):
+            colour = ui.RED if part['state'] == wifi_page.FAILED else ui.TEXT_DIM
+            return f'{job["ssid"]}: {part["text"] or part["state"]} · now {live}', colour
+        if part is not None:
+            return live, ui.GREEN  # it has just joined
+        return live, {'ok': ui.TEXT, 'warning': ui.YELLOW}.get(kind, ui.TEXT_DIM)
+
+    def draw_wifi(self, area, gap) -> None:
+        """The Wi-Fi page: each board's network (or its part of a join), the networks the boards found, and
+        Scan again, QR code, Other network."""
+        mm = self.geometry.mm
+        if self.landscape and self.link_alert() is not None:
+            area = pygame.Rect(area.left, area.top, area.width, area.height - mm(6) - gap)
+        row_height = mm(self.p['row_mm'])
+        label_width = max(self.small_font.size(board)[0] for board in self.wifi.boards) + mm(2)
+        y = area.top
+        for board in self.wifi.boards:
+            text, colour = self.wifi_board_line(board)
+            centre = y + row_height // 2
+            ui.draw_text(self.surface, self.small_font, board, ui.TEXT_DIM, (area.left, centre))
+            self.draw_value(text, colour, (area.left + label_width, centre), area.width - label_width)
+            y += row_height
+        y += gap
+        joining, scanning = self.wifi.joining(), self.wifi.scanning()
+        networks = self.wifi.networks()
+        # the list as wide as the page, its buttons in a row under it
+        bar = pygame.Rect(area.left, area.bottom - mm(10), area.width, mm(10))
+        listing = pygame.Rect(area.left, y, area.width, bar.top - gap - y)
+        cells = ui.grid(bar, 5, 1, gap)
+        row = mm(8)
+        shown = max(1, (listing.height + gap) // (row + gap))
+        self.wifi.first = max(0, min(self.wifi.first, len(networks) - shown))
+        first = self.wifi.first
+        for index, network in enumerate(networks[first:first + shown]):
+            key = 'wifi_net_' + network['ssid']
+            rect = pygame.Rect(listing.left, listing.top + index * (row + gap), listing.width, row)
+            self.buttons.append(ui.Button(key, rect, '', action=lambda n=network: self.choose_network(n),
+                                          enabled=not joining,
+                                          icon=lambda s, r, b, n=network, k=key: self.draw_network_row(s, r, n, k)))
+        if not networks:
+            errors = [f'{board}: {scan["error"]}' for board, scan in self.wifi.scans.items() if scan['error']]
+            if scanning:
+                note = 'Scanning...'
+            elif errors:
+                note = '; '.join(errors)
+            elif self.wifi.last_scan() is not None:
+                note = 'No networks found'
+            else:
+                note = 'Scan to see the networks'
+            for index, line in enumerate(ui.wrap_text(self.font, note, listing.width, max_lines=3)):
+                ui.draw_text(self.surface, self.font, line, ui.TEXT_DIM,
+                             (listing.centerx, listing.top + mm(8) + index * self.font.get_linesize()), 'centre')
+        more_above, more_below = first > 0, first + shown < len(networks)
+        self.buttons += [
+            ui.Button('wifi_scan', cells[0], 'Scanning' if scanning else 'Scan', action=self.wifi_scan,
+                      enabled=not scanning and not joining),
+            ui.Button('wifi_qr', cells[1], 'QR code', action=self.open_wifi_qr, enabled=not joining),
+            # a network not in the list (a hidden one): its name typed too
+            ui.Button('wifi_other', cells[2], 'Other', action=self.wifi.open_ssid, enabled=not joining),
+            ui.Button('wifi_up', cells[3], 'up', action=lambda: self.wifi.scroll(-shown, shown), enabled=more_above,
+                      icon=lambda s, r, b, on=more_above: self.draw_triangle(s, r, -1, on)),
+            ui.Button('wifi_down', cells[4], 'down', action=lambda: self.wifi.scroll(shown, shown),
+                      enabled=more_below, icon=lambda s, r, b, on=more_below: self.draw_triangle(s, r, 1, on)),
+        ]
+
+    def draw_triangle(self, surface, rect, direction: int, enabled: bool) -> None:
+        """An arrow head for the list's up (direction -1) and down (1) buttons."""
+        size = min(rect.width, rect.height) * 0.22
+        x, y = rect.center
+        points = [(x - size, y - direction * size * 0.6), (x + size, y - direction * size * 0.6),
+                  (x, y + direction * size * 0.6)]
+        pygame.draw.polygon(surface, ui.TEXT if enabled else ui.TEXT_DIM, points)
+
+    def draw_network_row(self, surface, rect, network: dict, key: str) -> None:
+        """A network in the list: its name, which boards are on it (or the second tap an open one asks for), its
+        signal and security on the right."""
+        mm = self.geometry.mm
+        inner = rect.inflate(-2 * mm(1.5), 0)
+        security = network['security'] or 'open'
+        signal = f'{network["signal"]}%'
+        top, bottom = rect.top + rect.height * 0.33, rect.top + rect.height * 0.72
+        ui.draw_text(surface, self.font, signal, ui.TEXT, (inner.right, top), 'right')
+        ui.draw_text(surface, self.small_font, security, ui.TEXT_DIM, (inner.right, bottom), 'right')
+        width = inner.width - max(self.font.size(signal)[0], self.small_font.size(security)[0]) - mm(2)
+        if self.confirm_key == key and time.monotonic() < self.confirm_deadline:
+            note = ('Tap again to join (open network)', ui.YELLOW)
+        elif network['on']:
+            note = (' + '.join(network['on']) + ' on it', ui.GREEN)
+        else:
+            note = None
+        ui.draw_text(surface, self.font, network['ssid'], ui.TEXT, (inner.left, top if note else rect.centery),
+                     max_width=width)
+        if note:
+            ui.draw_text(surface, self.small_font, note[0], note[1], (inner.left, bottom), max_width=width)
+
+    def draw_wifi_keyboard(self, area, gap) -> None:
+        """The keyboard: what it is for, what is typed (Show / Hide for a password), Cancel and Connect (Next after
+        a network's name), and the keys."""
+        mm = self.geometry.mm
+        entry = self.wifi.input
+        board = entry.keyboard
+        password = entry.what == wifi_page.INPUT_PASSWORD
+        problem = entry.problem()
+        if password:
+            title = 'Password of ' + entry.ssid + (' (hidden network)' if entry.hidden else '')
+        else:
+            title = 'Name of the network'
+        if problem:
+            hint, hint_colour = problem, ui.YELLOW if board.text else ui.TEXT_DIM
+        elif password and not board.text:
+            hint, hint_colour = 'empty: an open network', ui.TEXT_DIM
+        else:
+            hint, hint_colour = '', ui.TEXT_DIM
+        title_row = pygame.Rect(area.left, area.top, area.width, mm(6))
+        right = title_row.right
+        if hint:
+            right = ui.draw_text(self.surface, self.small_font, hint, hint_colour,
+                                 (title_row.right, title_row.centery), 'right', title_row.width // 2).left - mm(2)
+        ui.draw_text(self.surface, self.font, title, ui.TEXT, (title_row.left, title_row.centery),
+                     max_width=right - title_row.left)
+
+        field_row = pygame.Rect(area.left, title_row.bottom + gap, area.width, mm(10))
+        # the buttons beside the field, or in a row of their own under it where the screen is narrow (portrait)
+        narrow = area.width < mm(90)
+        action_row = pygame.Rect(area.left, field_row.bottom + gap, area.width, mm(10)) if narrow else field_row
+        actions = []
+        if password:
+            actions.append(('wifi_show', 'Hide' if entry.shown else 'Show', self.toggle_wifi_shown, ui.PANEL, True))
+        actions += [('wifi_cancel', 'Cancel', self.wifi.close_input, ui.PANEL, True),
+                    ('wifi_submit', 'Connect' if password else 'Next', self.submit_wifi_input, ui.BLUE,
+                     problem is None)]
+        if narrow:
+            rects = ui.grid(action_row, len(actions), 1, gap)
+            x = field_row.right + gap
+        else:
+            rects = [pygame.Rect(field_row.right - (len(actions) - index) * (mm(16) + gap) + gap, field_row.top,
+                                 mm(16), field_row.height) for index in range(len(actions))]
+            x = rects[0].left
+        for (key, label, action, colour, enabled), rect in zip(actions, rects):
+            self.buttons.append(ui.Button(key, rect, label, action=action, colour=colour, enabled=enabled))
+        field = pygame.Rect(field_row.left, field_row.top, x - gap - field_row.left, field_row.height)
+        radius = mm(1.2)
+        pygame.draw.rect(self.surface, ui.PANEL, field, border_radius=radius)
+        pygame.draw.rect(self.surface, ui.BLUE, field, width=max(2, mm(0.3)), border_radius=radius)
+        text = board.text if entry.shown or not password else '*' * len(board.text)
+        text = ui.fit_text_tail(self.medium_font, text, field.width - 2 * mm(2) - mm(1))
+        caret_x = field.left + mm(2)
+        if text:
+            caret_x = ui.draw_text(self.surface, self.medium_font, text, ui.TEXT, (caret_x, field.centery)).right
+        caret_height = self.medium_font.get_height() * 0.8
+        pygame.draw.rect(self.surface, ui.TEXT, (caret_x + mm(0.3), field.centery - caret_height / 2,
+                                                 max(2, mm(0.3)), caret_height))
+
+        keys = pygame.Rect(area.left, action_row.bottom + 2 * gap, area.width,
+                           area.bottom - action_row.bottom - 2 * gap)
+        for index, (key, label, rect) in enumerate(keyboard.layout(board.rows(), keys, mm(0.8))):
+            colour = ui.PANEL
+            if key == keyboard.SHIFT and board.shift:
+                colour = ui.BLUE
+            elif key in keyboard.SPECIAL:
+                colour = ui.PANEL_PRESSED
+            self.buttons.append(ui.Button(f'key_{index}', rect, label, action=lambda k=key: board.press(k),
+                                          colour=colour))
+
+    def toggle_wifi_shown(self) -> None:
+        if self.wifi.input is not None:
+            self.wifi.input.shown = not self.wifi.input.shown
+
+    def draw_wifi_qr(self, areas: dict, gap) -> None:
+        """The QR code screen: the arm camera, what to do, Cancel. A Wi-Fi QR code read opens the keyboard, filled in
+        (handle_wifi)."""
+        mm = self.geometry.mm
+        picture, side = areas['picture'], areas['side']
+        frame = self.qr_frames.latest()
+        if frame is None:
+            self.qr_surface, self.qr_frame_time = None, None
+        elif frame[1] != self.qr_frame_time:
+            self.qr_surface, self.qr_frame_time = frame[0].convert(), frame[1]
+        pygame.draw.rect(self.surface, ui.FACE_BACKGROUND, picture)
+        if self.qr_surface is not None:
+            self.surface.blit(self.qr_surface, self.qr_surface.get_rect(center=picture.center))
+        else:
+            if self.drafting():
+                note = 'the drafting has the camera'
+            else:
+                note = self.qr.error or self.qr_frames.error or 'connecting to the camera'
+            ui.draw_text(self.surface, self.font, note, ui.TEXT_DIM, picture.center, 'centre',
+                         picture.width - 2 * mm(3))
+        cancel = pygame.Rect(side.left, side.bottom - mm(10), side.width, mm(10))
+        self.buttons.append(ui.Button('wifi_qr_cancel', cancel, 'Cancel', action=self.wifi.close_qr))
+        y = side.top + mm(3)
+        ui.draw_text(self.surface, self.font, 'Wi-Fi QR code', ui.TEXT, (side.left, y), max_width=side.width)
+        y += mm(6)
+        line_height = self.small_font.get_linesize()
+        for paragraph in self.p['wifi_qr_hints']:
+            for line in ui.wrap_text(self.small_font, paragraph, side.width, max_lines=6):
+                if y + line_height // 2 > cancel.top - gap:
+                    return
+                ui.draw_text(self.surface, self.small_font, line, ui.TEXT_DIM, (side.left, y), max_width=side.width)
+                y += line_height
+            y += mm(1.5)
+
     # ------------------------------------------------------------------ main loop
 
     def run(self) -> None:
@@ -1625,6 +2033,7 @@ class PanelApp:
         while running:
             running = self.handle_events()
             self.handle_results()
+            self.handle_wifi()
             self.refresh_log_if_due()
             self.handle_power_off()
             self.shutdown_jetson_if_due()
@@ -1636,7 +2045,9 @@ class PanelApp:
     def frame_rate(self) -> float:
         mode = self.screen.mode
         if mode == APP:
-            return self.p['scroll_fps'] if self.drag is not None else self.p['fps']
+            if self.drag is not None:
+                return self.p['scroll_fps']
+            return self.p['keyboard_fps'] if self.wifi.input is not None else self.p['fps']
         if mode in screen_modes.IDLE_DISPLAYS and self.drafting():
             return self.p['fps']  # drawn only when something changed
         if mode == HUD:

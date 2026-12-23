@@ -80,6 +80,23 @@ happy_time: 3.0        # seconds of happy eyes after reaching the vision target
 speech_latency: 0.25
 hud_camera_darken: 0.6 # the arm camera behind the HUD is this bright, so the data over it stays readable
 
+# The Wi-Fi page (panel/wifi_page.py): both boards join the network chosen there, the RDK X3 through its supervisor,
+# the Jetson from here (only with jetson_actions: on the PC the page has the RDK X3 alone)
+jetson_wifi_interface: 'wlan0'
+wifi_status_interval: 10.0  # seconds between two readings of the Jetson's network, while the page shows
+wifi_rescan_after: 60.0     # opening the page scans again when the last scan is older than this (seconds)
+# seconds without an answer from a board before its join counts as failed (a board's own attempt ends within ~75 s)
+wifi_join_timeout: 120.0
+# the app's timeout in place of app_timeout while the keyboard or the QR code screen is open or a join runs, so a
+# password copied off a router's label or a phone being unlocked does not lose what was typed (seconds)
+wifi_app_timeout: 180.0
+keyboard_fps: 20            # the keyboard's frame rate: a key lights up as soon as it is touched
+qr_scan_interval: 0.25      # seconds between two looks for a QR code in the arm camera's frames
+# what the QR code screen says, one paragraph each
+wifi_qr_hints:
+  - "Show the network's Wi-Fi QR code to the arm camera, about a third as wide as the picture."
+  - "From a phone on that network: Android, Wi-Fi settings, the network, Share; iPhone, the Passwords app, Wi-Fi, the network, Show network QR code."
+
 # When the RDK X3 shuts the robot down (Shut down here, or the robot's body buttons held together), its supervisor
 # tells the panel (robot_link.panel.MSG_POWER_OFF) and the panel powers the Jetson off after the delay. The Jetson
 # main app does it too (power_off_with_rdk_x3 in main_thread.yaml), so the Jetson goes down without the panel too.

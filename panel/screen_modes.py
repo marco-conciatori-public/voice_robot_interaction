@@ -73,9 +73,11 @@ class ScreenModes:
 
     # ------------------------------------------------------------------ time
 
-    def update(self, now: float) -> list:
-        """Apply the timers. Returns the display power changes to make: DISPLAY_OFF / DISPLAY_ON, in order."""
+    def update(self, now: float, app_timeout: float = None) -> list:
+        """Apply the timers. Returns the display power changes to make: DISPLAY_OFF / DISPLAY_ON, in order.
+        app_timeout: in place of the usual one, for this update (the Wi-Fi page's keyboard keeps the app longer)."""
         changes = []
+        app_timeout = self.app_timeout if app_timeout is None else app_timeout
         if self.mode == SLEEP:
             if self.last_activity >= self.asleep_since:  # it fell asleep with last_activity older than this
                 changes += self._wake(now)
@@ -83,7 +85,7 @@ class ScreenModes:
                 self.display_on = False
                 changes.append(DISPLAY_OFF)
             return changes
-        if self.mode == APP and self.app_timeout and now - self.last_touch >= self.app_timeout:
+        if self.mode == APP and app_timeout and now - self.last_touch >= app_timeout:
             self.mode = self.idle_display
         if self.mode in IDLE_DISPLAYS and self.sleep_after and now - self.last_activity >= self.sleep_after:
             self.mode = SLEEP

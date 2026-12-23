@@ -20,6 +20,8 @@ from robot_link import status_link  # noqa: E402
 from panel import ui  # noqa: E402
 from panel import panel_app  # noqa: E402
 from panel.frames import FrameClient  # noqa: E402
+from panel.qr_scanner import QrScanner  # noqa: E402
+from panel.wifi_page import JetsonWifi  # noqa: E402
 from panel.screen_modes import EYES, HUD, APP, SLEEP  # noqa: E402
 
 
@@ -225,14 +227,15 @@ def make_app(rotation, connected=True, jetson_app=True, mode=APP):
     """The panel with fake links, showing mode: the app's pages unless told otherwise (it starts on the eyes)."""
     parameters = panel_app.load_config(rotation=rotation, fullscreen=False, window_scale=1.0)
     app = panel_app.PanelApp.__new__(panel_app.PanelApp)
-    # build it without starting the real network links
-    original, original_frames = status_link.Link.start, FrameClient.start
-    status_link.Link.start = lambda self: None
-    FrameClient.start = lambda self: None
+    # build it without starting the real network links, nor the threads that run nmcli or OpenCV
+    starts = [(cls, cls.start) for cls in (status_link.Link, FrameClient, JetsonWifi, QrScanner)]
+    for cls, _ in starts:
+        cls.start = lambda self: None
     try:
         app.__init__(parameters)
     finally:
-        status_link.Link.start, FrameClient.start = original, original_frames
+        for cls, start in starts:
+            cls.start = start
     app.app_link = FakeLink('main_app', ROBOT_STATUS if connected else None)
     app.sup_link = FakeLink('supervisor', SYSTEM_STATUS if connected else None)
     app.jetson_link = FakeLink('jetson_app', JETSON_STATUS if jetson_app else None)
