@@ -1845,7 +1845,7 @@ class PanelApp:
             y += row_height
         y += gap
         joining, scanning = self.wifi.joining(), self.wifi.scanning()
-        networks = self.wifi.networks()
+        networks = self.wifi.networks({board: self.wifi_status(board) for board in self.wifi.boards})
         # the list as wide as the page, its buttons in a row under it
         bar = pygame.Rect(area.left, area.bottom - mm(10), area.width, mm(10))
         listing = pygame.Rect(area.left, y, area.width, bar.top - gap - y)
@@ -1907,6 +1907,8 @@ class PanelApp:
         width = inner.width - max(self.font.size(signal)[0], self.small_font.size(security)[0]) - mm(2)
         if self.confirm_key == key and time.monotonic() < self.confirm_deadline:
             note = ('Tap again to join (open network)', ui.YELLOW)
+        elif self.wifi.joining() and network['ssid'] == self.wifi.job['ssid']:
+            note = ('joining...', ui.YELLOW)
         elif network['on']:
             note = (' + '.join(network['on']) + ' on it', ui.GREEN)
         else:

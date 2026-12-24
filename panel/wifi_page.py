@@ -85,9 +85,11 @@ def parse_wifi_qr(text) -> dict:
 
 # ---------------------------------------------------------------------- the list
 
-def merge_networks(scans: dict) -> list:
+def merge_networks(scans: dict, current: dict = None) -> list:
     """The networks the boards found, one per name: ssid, signal (the strongest), security, on (the boards on it).
-    scans: board -> wifi.scan()'s list. The ones a board is on first, then the strongest."""
+    scans: board -> wifi.scan()'s list. current: board -> the network it is on now (None: none), which replaces what
+    its scan saw, older; a board left out of it keeps its scan's. The ones a board is on first, then the strongest."""
+    current = current or {}
     merged = {}
     for board, networks in scans.items():
         for network in networks or []:
@@ -98,9 +100,22 @@ def merge_networks(scans: dict) -> list:
                                              'on': []})
             if (network.get('signal') or 0) > entry['signal']:
                 entry['signal'] = network.get('signal') or 0
-            if network.get('in_use') and board not in entry['on']:
+            if board not in current and network.get('in_use') and board not in entry['on']:
                 entry['on'].append(board)
+    for board, ssid in current.items():
+        if ssid in merged and board not in merged[ssid]['on']:
+            merged[ssid]['on'].append(board)
+    order = list(scans) + [board for board in current if board not in scans]
+    for entry in merged.values():
+        entry['on'].sort(key=order.index)
     return sorted(merged.values(), key=lambda entry: (not entry['on'], -entry['signal'], entry['ssid'].lower()))
+
+
+def current_network(status):
+    """The network a board is on, from its wifi.status(): None when it is on none, joining one or in hotspot mode."""
+    if status is None or status.get('state') != wifi.STATE_CONNECTED or status.get('mode') == wifi.MODE_HOTSPOT:
+        return None
+    return status.get('ssid')
 
 
 def unsupported(security) -> str:
@@ -278,8 +293,17 @@ class WifiFlow:
         scan.update(state='done', networks=list(networks or []), error=None)
         return True
 
-    def networks(self) -> list:
-        return merge_networks({board: scan['networks'] for board, scan in self.scans.items()})
+    def networks(self, statuses: dict = None) -> list:
+        """The list (merge_networks). statuses: board -> its live wifi.status() (None when not known): who is on
+        which network comes from it rather than from the scan, which is older; a board joining is on none."""
+        current = {}
+        for board, status in (statuses or {}).items():
+            part = self.job['boards'].get(board) if self.job is not None else None
+            if part is not None and part['state'] == JOINING:
+                current[board] = None
+            elif status is not None:
+                current[board] = current_network(status)
+        return merge_networks({board: scan['networks'] for board, scan in self.scans.items()}, current)
 
     def scroll(self, rows: int, shown: int) -> None:
         self.first = max(0, min(self.first + rows, max(0, len(self.networks()) - shown)))

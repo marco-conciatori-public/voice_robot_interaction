@@ -58,6 +58,42 @@ def test_merge_networks():
     assert merged[1]['on'] == [JETSON]
 
 
+def test_merge_networks_takes_who_is_on_what_from_the_live_status():
+    scans = {RDK_X3: [HOME, CAFE], JETSON: [dict(HOME), CAFE]}
+    # the Jetson has moved to Cafe since the scan, the RDK X3 is on none; a board left out keeps its scan's
+    merged = merge_networks(scans, {JETSON: 'Cafe', RDK_X3: None})
+    assert {network['ssid']: network['on'] for network in merged} == {'Cafe': [JETSON], 'Home': []}
+    merged = merge_networks(scans, {JETSON: 'Home'})
+    assert merged[0]['on'] == [RDK_X3, JETSON]  # in the boards' order, whichever told
+
+
+def connected(ssid, mode='infrastructure'):
+    return {'interface': 'wlan0', 'state': 'connected', 'ssid': ssid, 'mode': mode, 'signal': 60, 'ip': '10.0.0.2'}
+
+
+def test_current_network():
+    assert wifi_page.current_network(connected('Home')) == 'Home'
+    assert wifi_page.current_network(connected('Robot', mode='ap')) is None  # its own hotspot
+    assert wifi_page.current_network(dict(connected('Home'), state='connecting')) is None
+    assert wifi_page.current_network(None) is None
+
+
+def test_the_list_shows_no_board_on_its_old_network_while_it_joins():
+    flow = WifiFlow([RDK_X3, JETSON])
+    flow.scans[RDK_X3]['networks'] = [HOME, CAFE]
+    flow.scans[JETSON]['networks'] = [HOME, CAFE]
+    statuses = {RDK_X3: connected('Home'), JETSON: connected('Home')}
+    assert flow.networks(statuses)[0]['on'] == [RDK_X3, JETSON]
+    flow.job_started('Cafe', {RDK_X3: (wifi_page.JOINING, 5), JETSON: (wifi_page.JOINING, None)}, now=0.0)
+    # the boards' live status still says Home (read before the join): the join wins
+    assert all(not network['on'] for network in flow.networks(statuses))
+    flow.job_result(RDK_X3, False, 'wrong password', 5)
+    flow.job_result(JETSON, False, 'wrong password')
+    assert flow.networks(statuses)[0]['on'] == [RDK_X3, JETSON]  # back home
+    # a board whose status is not known keeps what its scan saw
+    assert flow.networks({RDK_X3: None, JETSON: connected('Cafe')})[0]['on'] == [RDK_X3]
+
+
 # ---------------------------------------------------------------------- the keyboard
 
 def type_on(board: Keyboard, text: str) -> None:
