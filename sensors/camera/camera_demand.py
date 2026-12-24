@@ -13,6 +13,9 @@ the UsbCamera object, and asking again simply keeps the camera open longer.
 
 import time
 
+# a focus sweep stops this many seconds after the last request for it (the frame server asks every second)
+FOCUS_SWEEP_TIMEOUT = 3.0
+
 
 def request_frames(shared_variable_manager) -> None:
     """Ask for arm camera frames: opens the camera if it is closed, keeps it open if it is not."""
@@ -32,6 +35,17 @@ def camera_wanted(shared_variable_manager, idle_close_time: float) -> bool:
     if not idle_close_time:
         return True
     return last_request_age(shared_variable_manager) < idle_close_time
+
+
+def request_focus_sweep(shared_variable_manager) -> None:
+    """Ask the camera thread to keep stepping its focus (sensors/camera/focus_sweep.py), for the panel's QR code
+    screen. Asked again within FOCUS_SWEEP_TIMEOUT seconds for as long as it is wanted."""
+    shared_variable_manager.set_variable(variable_name='focus_sweep_time', value=time.time())
+
+
+def focus_sweep_wanted(shared_variable_manager, timeout: float = FOCUS_SWEEP_TIMEOUT) -> bool:
+    """Whether a focus sweep was asked for within the last timeout seconds."""
+    return time.time() - shared_variable_manager.get_variable(variable_name='focus_sweep_time') < timeout
 
 
 def get_fresh_frame(shared_variable_manager, max_age: float):

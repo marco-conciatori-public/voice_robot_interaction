@@ -299,7 +299,7 @@ class PanelApp:
         self.qr_frames = FrameClient(parameters['jetson_frame_host'], parameters['jetson_frame_port'],
                                      retry_interval=parameters['retry_interval'],
                                      connect_timeout=parameters['connect_timeout'], darken=1.0, fit='contain',
-                                     keep_jpeg=True, verbose=self.verbose)
+                                     keep_jpeg=True, focus_sweep=True, verbose=self.verbose)
         self.qr_frames.start()
         self.qr = QrScanner(self.qr_frames, interval=parameters['qr_scan_interval'], verbose=self.verbose)
         self.qr.start()

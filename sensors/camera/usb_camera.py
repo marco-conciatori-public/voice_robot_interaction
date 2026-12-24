@@ -6,6 +6,7 @@ import args
 import utils
 from robot_link import thread_health
 from sensors.camera import camera_demand
+from sensors.camera.focus_sweep import FocusSweep
 
 
 class UsbCamera:
@@ -29,6 +30,9 @@ class UsbCamera:
         self.max_reading_errors = parameters['max_reading_errors']
         self.image_format = parameters['image_format']
         self.idle_close_time = parameters['idle_close_time']
+        # the panel's QR code screen: this camera focuses only once, when it opens (focus_sweep.py)
+        self.focus_sweep = FocusSweep(parameters['focus_sweep_values'], parameters['focus_sweep_step_seconds'],
+                                      verbose=self.verbose)
         self.shared_variable_manager = shared_variable_manager
         # The drafting (card_drafting/draft_service.py) takes the device for itself at full resolution. While it is
         # reserved, this thread keeps the camera closed and opens it for nobody; _released says it has let go.
@@ -53,8 +57,39 @@ class UsbCamera:
             else:
                 print('Error: could not open camera')
 
+    def focus_state(self):
+        """(autofocus on, focus) as the camera reports them; None when it cannot tell."""
+        autofocus, focus = self.video.get(cv2.CAP_PROP_AUTOFOCUS), self.video.get(cv2.CAP_PROP_FOCUS)
+        if autofocus < 0 or focus < 0:
+            return None
+        return bool(autofocus), int(focus)
+
+    def set_focus(self, value: int) -> None:
+        """Manual focus (0 to 800 on this camera): the lens only moves with the autofocus off."""
+        self.video.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+        self.video.set(cv2.CAP_PROP_FOCUS, float(value))
+
+    def set_focus_state(self, state) -> None:
+        """Back to a focus_state(): the focus, then the autofocus if it was on."""
+        autofocus, focus = state
+        self.set_focus(focus)
+        if autofocus:
+            self.video.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+
+    def _update_focus_sweep(self) -> None:
+        try:
+            self.focus_sweep.update(camera_demand.focus_sweep_wanted(self.shared_variable_manager),
+                                    time.monotonic(), self)
+        except Exception as e:
+            thread_health.record_exception(exception=e, message='Arm camera focus sweep')
+
     def close_camera(self) -> None:
         if self.video is not None:
+            try:
+                # the focus back as it was before a sweep, while the camera can still be told
+                self.focus_sweep.stop(self)
+            except Exception:
+                pass
             try:
                 self.video.release()
             except Exception:
@@ -174,6 +209,7 @@ class UsbCamera:
                 if success:
                     streak_error_count = 0
                     self._store_frame(image)
+                    self._update_focus_sweep()
                 else:
                     streak_error_count += 1
                     if self.verbose >= 2:

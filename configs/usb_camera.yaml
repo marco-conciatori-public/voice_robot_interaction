@@ -15,3 +15,11 @@ idle_close_time: 30 # seconds
 # allowed values: OpenCV codes (https://docs.opencv.org/3.4/d4/da8/group__imgcodecs.html)
 image_format: .jpg
 #image_format: null
+# The Wi-Fi page's QR code screen on the panel asks for a focus sweep (sensors/camera/focus_sweep.py): this camera
+# focuses once when it opens and then holds, so while that screen is open the focus goes through these values
+# (V4L2 focus_absolute, 0 to 800 on this camera; about 245 is the mat seen from the drafting pose), one every
+# focus_sweep_step_seconds, then round again, and back to how it was after. A QR code at 640x480 reads with some
+# blur, so the steps can be coarse; each one needs time for the lens to arrive and for a frame or two to reach the
+# panel (frame_rate above). An empty list turns the sweep off.
+focus_sweep_values: [0, 100, 200, 300, 400, 500, 600, 700, 800]
+focus_sweep_step_seconds: 0.8

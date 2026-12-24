@@ -4,7 +4,8 @@ Arm camera frames for the touch panel's HUD, from the Jetson main program's fram
 
 Connected only while the HUD is shown (set_wanted): the server keeps the camera open for as long as a client is
 connected, and the camera is better closed when nobody looks. The Wi-Fi page's QR code screen has one too, which
-also keeps each JPEG as it came (keep_jpeg) for its QR code reader (qr_scanner.py). Each JPEG is decoded, darkened and scaled to the
+also keeps each JPEG as it came (keep_jpeg) for its QR code reader (qr_scanner.py), and asks for a focus sweep
+(focus_sweep: the camera focuses only once, when it opens). Each JPEG is decoded, darkened and scaled to the
 HUD's size in this thread, so the UI loop only blits it. In that order, at 32 bits a pixel and darkened by a blit
 of translucent black: ~20 ms a frame on the Jetson, against ~48 ms darkening the scaled 24-bit image.
 """
@@ -17,15 +18,18 @@ import threading
 
 import pygame
 
+from robot_link import panel
 from robot_link import protocol
 
 
 class FrameClient:
     def __init__(self, host: str, port: int, retry_interval: float = 2.0, connect_timeout: float = 2.0,
-                 darken: float = 0.6, fit: str = 'cover', keep_jpeg: bool = False, verbose: int = 0):
+                 darken: float = 0.6, fit: str = 'cover', keep_jpeg: bool = False, focus_sweep: bool = False,
+                 verbose: int = 0):
         """darken: the frames are multiplied by it, so the HUD drawn over them stays readable. fit: 'cover' crops
         a frame to fill the size (the HUD), 'contain' shrinks it whole into it (the drafting screen's mat).
-        keep_jpeg: keep each frame's JPEG too (latest_jpeg)."""
+        keep_jpeg: keep each frame's JPEG too (latest_jpeg). focus_sweep: ask the server to step the camera's focus
+        while connected (robot_link.panel.FRAME_CMD_FOCUS_SWEEP)."""
         if fit not in ('cover', 'contain'):
             raise ValueError(f'fit must be cover or contain, got {fit!r}')
         self.fit = fit
@@ -35,6 +39,7 @@ class FrameClient:
         self.connect_timeout = connect_timeout
         self.darken = darken
         self.keep_jpeg = keep_jpeg
+        self.focus_sweep = focus_sweep
         self.verbose = verbose
         self._lock = threading.Lock()
         self._wanted = threading.Event()
@@ -89,6 +94,8 @@ class FrameClient:
                 # a frame that has started arriving comes whole within this; longer means the server hangs (a
                 # timeout in the middle of a frame would leave the stream out of step, so it drops the connection)
                 connection.settimeout(5.0)
+                if self.focus_sweep:
+                    protocol.send_command(connection, panel.FRAME_CMD_FOCUS_SWEEP)
                 with self._lock:
                     self._connected_at, self._count = time.monotonic(), 0
                 self.error = 'waiting for the camera'

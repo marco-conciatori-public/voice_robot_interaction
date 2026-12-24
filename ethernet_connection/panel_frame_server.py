@@ -10,12 +10,17 @@ again after its idle time (usb_camera.yaml), as for the other users of the camer
 While the robot is drafting cards the camera is the drafting's, and the frames are its instead
 (card_drafting/draft_service.py): the camera live while it guides the parking, a few frames a second, then a
 still of the mat seen from above after the focus is set and after every look.
+
+A client may ask for a focus sweep (robot_link.panel.FRAME_CMD_FOCUS_SWEEP, the Wi-Fi page's QR code screen): the
+camera then steps its focus for as long as that client stays connected (sensors/camera/focus_sweep.py).
 """
 
 import time
+import select
 import socket
 import threading
 
+from robot_link import panel
 from robot_link import protocol
 from robot_link import thread_health
 from robot_link.common import print_exception
@@ -77,13 +82,36 @@ class PanelFrameServer:
         except Exception as e:
             thread_health.report_exception(exception=e, message='Panel frame server error')
 
+    def _read_commands(self, connection) -> bool:
+        """What the client sent since the last look: True once it asked for a focus sweep. Raises ConnectionError
+        when it closed the connection."""
+        sweep = False
+        while select.select([connection], [], [], 0)[0]:
+            try:
+                command = protocol.recv_command(connection)
+            except ValueError:  # not JSON: left alone
+                continue
+            if command is None:
+                raise ConnectionResetError('the client closed the connection')
+            if command['name'] == panel.FRAME_CMD_FOCUS_SWEEP:
+                sweep = True
+            elif self.verbose >= 1:
+                print(f'Panel frame server: unknown command "{command["name"]}"')
+        return sweep
+
     def _send_loop(self, connection) -> None:
         last_sent = None
         last_request = 0.0
         format_reported = False
+        sweep, last_sweep_request = False, 0.0
         try:
             while True:
                 now = time.monotonic()
+                if self._read_commands(connection):
+                    sweep, last_sweep_request = True, 0.0
+                if sweep and now - last_sweep_request >= REQUEST_INTERVAL:
+                    camera_demand.request_focus_sweep(self.shared_variable_manager)
+                    last_sweep_request = now
                 if self.draft_frames is not None and self.draft_frames.active:
                     # stills, however old: no camera to ask for
                     frame = self.draft_frames.frame()

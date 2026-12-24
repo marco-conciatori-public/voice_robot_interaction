@@ -94,7 +94,7 @@ keyboard_fps: 20            # the keyboard's frame rate: a key lights up as soon
 qr_scan_interval: 0.25      # seconds between two looks for a QR code in the arm camera's frames
 # what the QR code screen says, one paragraph each
 wifi_qr_hints:
-  - "Show the network's Wi-Fi QR code to the arm camera, about a third as wide as the picture."
+  - "Show the network's Wi-Fi QR code to the arm camera, about a third as wide as the picture, and hold it still: the camera keeps changing its focus until it reads the code."
   - "From a phone on that network: Android, Wi-Fi settings, the network, Share; iPhone, the Passwords app, Wi-Fi, the network, Show network QR code."
 
 # When the RDK X3 shuts the robot down (Shut down here, or the robot's body buttons held together), its supervisor
