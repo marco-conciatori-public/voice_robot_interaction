@@ -1705,14 +1705,15 @@ class PanelApp:
                 self.wifi.scan_started(board, now)
                 self.jetson_wifi.scan()
 
-    def wifi_connect(self, ssid: str, password: str, security, hidden: bool) -> None:
+    def wifi_connect(self, ssid: str, password: str, security, hidden: bool, saved: bool = False) -> None:
         """Both boards join the network: the RDK X3 through its supervisor (unless unreachable: then it is left as
-        it is, and says so), the Jetson here. Not with the RDK X3's hotspot on: it has its own button."""
+        it is, and says so), the Jetson here. saved: each with the password it has saved for it. Not with the RDK
+        X3's hotspot on: it has its own button."""
         robot = get(self.app_link.status(), 'robot')
         if get(robot, 'hotspot') == 'active' or get(self.wifi_status(RDK_X3), 'mode') == wifi.MODE_HOTSPOT:
             self.show_popup("The RDK X3's hotspot is on: turn it off first (Controls)", ui.YELLOW)
             return
-        arguments = {'ssid': ssid, 'password': password, 'security': security, 'hidden': hidden}
+        arguments = {'ssid': ssid, 'password': password, 'security': security, 'hidden': hidden, 'saved': saved}
         parts = {}
         for board in self.wifi.boards:
             if board == RDK_X3:
@@ -1724,7 +1725,7 @@ class PanelApp:
                 parts[board] = (wifi_page.JOINING, None)
         if self.verbose >= 1:
             print(f'Joining the Wi-Fi network "{ssid}" on: {", ".join(self.wifi.boards)}')
-        self.wifi.job_started(ssid, parts, time.monotonic())
+        self.wifi.job_started(ssid, parts, time.monotonic(), saved=saved)
         if not self.wifi.joining():
             self.end_wifi_job()
 
@@ -1769,14 +1770,16 @@ class PanelApp:
             self.show_popup(f'QR code read: {found["ssid"]}', ui.GREEN)
 
     def choose_network(self, network: dict) -> None:
-        """A network tapped in the list: its password on the keyboard, or, open, a second tap joins it."""
+        """A network tapped in the list: its password on the keyboard, or, open or saved on every board, a second tap
+        joins it."""
         problem = wifi_page.unsupported(network['security'])
         if problem is not None:
             self.show_popup(f'{network["ssid"]}: {problem}', ui.YELLOW)
             return
-        if not network['security']:
+        saved = self.wifi.use_saved(network)
+        if not network['security'] or saved:
             if self.confirmed('wifi_net_' + network['ssid']):
-                self.wifi_connect(network['ssid'], '', '', False)
+                self.wifi_connect(network['ssid'], '', network['security'], False, saved=saved)
             return
         self.wifi.open_password(network['ssid'], network['security'])
         self.confirm_key = None
@@ -1906,7 +1909,8 @@ class PanelApp:
         ui.draw_text(surface, self.small_font, security, ui.TEXT_DIM, (inner.right, bottom), 'right')
         width = inner.width - max(self.font.size(signal)[0], self.small_font.size(security)[0]) - mm(2)
         if self.confirm_key == key and time.monotonic() < self.confirm_deadline:
-            note = ('Tap again to join (open network)', ui.YELLOW)
+            note = ('Tap again to join (' + ('saved password' if network['security'] else 'open network') + ')',
+                    ui.YELLOW)
         elif self.wifi.joining() and network['ssid'] == self.wifi.job['ssid']:
             note = ('joining...', ui.YELLOW)
         elif network['on']:

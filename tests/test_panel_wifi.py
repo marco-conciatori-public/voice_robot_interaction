@@ -54,7 +54,7 @@ def test_merge_networks():
     merged = merge_networks({RDK_X3: [HOME, CAFE],
                              JETSON: [dict(HOME, signal=80, in_use=False), dict(CAFE, in_use=True), CORP]})
     assert [network['ssid'] for network in merged] == ['Home', 'Cafe', 'Corp']
-    assert merged[0] == {'ssid': 'Home', 'signal': 80, 'security': 'WPA2', 'on': [RDK_X3]}
+    assert merged[0] == {'ssid': 'Home', 'signal': 80, 'security': 'WPA2', 'on': [RDK_X3], 'saved': []}
     assert merged[1]['on'] == [JETSON]
 
 
@@ -219,8 +219,8 @@ class FakeJetsonWifi:
     def scan(self):
         self.scans += 1
 
-    def connect(self, ssid, password, security, hidden):
-        self.joins.append((ssid, password, security, hidden))
+    def connect(self, ssid, password, security, hidden, saved=False):
+        self.joins.append((ssid, password, security, hidden) + ((True,) if saved else ()))
 
     def results(self):
         answers, self.answers = self.answers, []
@@ -304,7 +304,8 @@ def test_join_a_network_on_both_boards(rotation):
     assert app.wifi.input is None
     name, arguments = app.sup_link.sent[-1]
     assert name == panel.SUP_CMD_WIFI_CONNECT
-    assert arguments == {'ssid': 'Home', 'password': 'Pa$$ w0rd', 'security': 'WPA2', 'hidden': False}
+    assert arguments == {'ssid': 'Home', 'password': 'Pa$$ w0rd', 'security': 'WPA2', 'hidden': False,
+                         'saved': False}
     assert app.jetson_wifi.joins == [('Home', 'Pa$$ w0rd', 'WPA2', False)]
     assert app.wifi.joining() and not page(app)['wifi_net_Home'].enabled
 
@@ -329,7 +330,42 @@ def test_an_open_network_joins_on_the_second_tap():
     assert app.sup_link.sent == [] and app.wifi.input is None
     press(app, 'wifi_net_Cafe')
     assert app.sup_link.sent[-1] == (panel.SUP_CMD_WIFI_CONNECT,
-                                     {'ssid': 'Cafe', 'password': '', 'security': '', 'hidden': False})
+                                     {'ssid': 'Cafe', 'password': '', 'security': '', 'hidden': False,
+                                      'saved': False})
+
+
+def test_a_network_saved_on_both_boards_joins_on_the_second_tap_with_no_password():
+    app = wifi_app()
+    app.wifi.scan_done(RDK_X3, [dict(HOME, saved=True), dict(CAFE, security='WPA2', saved=True)])
+    app.wifi.scan_done(JETSON, [dict(HOME, saved=True), dict(CAFE, security='WPA2')])
+    press(app, 'wifi_net_Home')
+    assert app.wifi.input is None and app.sup_link.sent == []
+    press(app, 'wifi_net_Home')
+    assert app.sup_link.sent[-1] == (panel.SUP_CMD_WIFI_CONNECT,
+                                     {'ssid': 'Home', 'password': '', 'security': 'WPA2', 'hidden': False,
+                                      'saved': True})
+    assert app.jetson_wifi.joins == [('Home', '', 'WPA2', False, True)]
+    # a saved password refused: the next tap asks for it
+    app.wifi.job_result(RDK_X3, False, 'wrong password', len(app.sup_link.sent))
+    app.wifi.job_result(JETSON, True, RDK_WIFI)
+    press(app, 'wifi_net_Home')
+    assert app.wifi.input is not None and app.wifi.input.ssid == 'Home'
+    app.wifi.close_input()
+    # saved on one board only: the keyboard, the password for both
+    press(app, 'wifi_net_Cafe')
+    assert app.wifi.input is not None and app.wifi.input.ssid == 'Cafe'
+
+
+def test_a_new_password_that_works_lifts_the_refusal():
+    flow = WifiFlow([RDK_X3])
+    flow.job_started('Home', {RDK_X3: (wifi_page.JOINING, 1)}, now=0.0, saved=True)
+    flow.job_result(RDK_X3, False, 'wrong password', 1)
+    network = {'ssid': 'Home', 'security': 'WPA2', 'saved': [RDK_X3]}
+    assert not flow.use_saved(network)
+    flow.job_started('Home', {RDK_X3: (wifi_page.JOINING, 2)}, now=0.0)
+    flow.job_result(RDK_X3, True, None, 2)
+    assert flow.use_saved(network)
+    assert not flow.use_saved(dict(network, security=''))  # an open network has no password to keep
 
 
 def test_an_enterprise_network_is_refused_at_once():

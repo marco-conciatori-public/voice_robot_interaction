@@ -86,8 +86,8 @@ def parse_wifi_qr(text) -> dict:
 # ---------------------------------------------------------------------- the list
 
 def merge_networks(scans: dict, current: dict = None) -> list:
-    """The networks the boards found, one per name: ssid, signal (the strongest), security, on (the boards on it).
-    scans: board -> wifi.scan()'s list. current: board -> the network it is on now (None: none), which replaces what
+    """The networks the boards found, one per name: ssid, signal (the strongest), security, on (the boards on it),
+    saved (the boards that have its password, their scan's saved). scans: board -> wifi.scan()'s list. current: board -> the network it is on now (None: none), which replaces what
     its scan saw, older; a board left out of it keeps its scan's. The ones a board is on first, then the strongest."""
     current = current or {}
     merged = {}
@@ -97,11 +97,13 @@ def merge_networks(scans: dict, current: dict = None) -> list:
             if not ssid:
                 continue
             entry = merged.setdefault(ssid, {'ssid': ssid, 'signal': 0, 'security': network.get('security') or '',
-                                             'on': []})
+                                             'on': [], 'saved': []})
             if (network.get('signal') or 0) > entry['signal']:
                 entry['signal'] = network.get('signal') or 0
             if board not in current and network.get('in_use') and board not in entry['on']:
                 entry['on'].append(board)
+            if network.get('saved') and board not in entry['saved']:
+                entry['saved'].append(board)
     for board, ssid in current.items():
         if ssid in merged and board not in merged[ssid]['on']:
             merged[ssid]['on'].append(board)
@@ -191,9 +193,10 @@ class JetsonWifi:
         if self.enabled:
             self._jobs.put(('scan', {}))
 
-    def connect(self, ssid: str, password: str, security, hidden: bool) -> None:
+    def connect(self, ssid: str, password: str, security, hidden: bool, saved: bool = False) -> None:
         if self.enabled:
-            self._jobs.put(('connect', {'ssid': ssid, 'password': password, 'security': security, 'hidden': hidden}))
+            self._jobs.put(('connect', {'ssid': ssid, 'password': password, 'security': security, 'hidden': hidden,
+                                        'saved': saved}))
 
     def results(self) -> list:
         """(kind 'scan' | 'connect', ok, data: the networks, the status once joined, or the reason) of each job
@@ -221,7 +224,8 @@ class JetsonWifi:
                     data = wifi.scan(self.interface)
                 else:
                     data = wifi.connect(arguments['ssid'], arguments['password'], self.interface,
-                                        security=arguments['security'], hidden=arguments['hidden'])
+                                        security=arguments['security'], hidden=arguments['hidden'],
+                                        saved=arguments['saved'])
                     with self._lock:
                         self._status = data
                 self._results.put((kind, True, data))
@@ -262,6 +266,8 @@ class WifiFlow:
         self.scans = {board: {'state': None, 'networks': [], 'error': None, 'at': None, 'id': None}
                       for board in self.boards}
         self.job = None
+        # networks whose saved password a board refused: the next tap asks for it again
+        self.saved_refused = set()
         self.input = None
         self.qr_open = False
         self.first = 0
@@ -313,9 +319,15 @@ class WifiFlow:
     def joining(self) -> bool:
         return self.job is not None and any(part['state'] == JOINING for part in self.job['boards'].values())
 
-    def job_started(self, ssid: str, parts: dict, now: float) -> None:
-        """parts: board -> (state, command id or the reason when skipped)."""
-        self.job = {'ssid': ssid, 'deadline': now + self.join_timeout, 'boards': {}}
+    def use_saved(self, network: dict) -> bool:
+        """Whether a network of the list (merge_networks) is joined with the boards' saved passwords: it has one,
+        every board has it saved, and none refused it since."""
+        return (bool(network['security']) and set(self.boards) <= set(network['saved'])
+                and network['ssid'] not in self.saved_refused)
+
+    def job_started(self, ssid: str, parts: dict, now: float, saved: bool = False) -> None:
+        """parts: board -> (state, command id or the reason when skipped). saved: with the saved passwords."""
+        self.job = {'ssid': ssid, 'deadline': now + self.join_timeout, 'boards': {}, 'saved': saved}
         for board, (state, detail) in parts.items():
             self.job['boards'][board] = {'state': state, 'id': detail if state == JOINING else None,
                                          'text': None if state == JOINING else detail}
@@ -326,6 +338,10 @@ class WifiFlow:
         if part is None or part['state'] != JOINING or (command_id is not None and part['id'] != command_id):
             return False
         part['state'] = JOINED if ok else FAILED
+        if not ok and self.job['saved']:
+            self.saved_refused.add(self.job['ssid'])
+        elif ok and not self.job['saved']:
+            self.saved_refused.discard(self.job['ssid'])  # a new password, saved now
         part['text'] = describe_status(detail)[0] if ok and isinstance(detail, dict) else (None if ok else detail)
         return not self.joining()
 
