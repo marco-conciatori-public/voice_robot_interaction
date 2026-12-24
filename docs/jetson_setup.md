@@ -9,9 +9,9 @@ clean filesystem, no damaged system files), kept compressed on the PC as
 `F:\robot_system_images\jetson_llm_backup_09_06_2025.7z` (unpack it with 7-Zip first: 63 GB). The Yahboom
 factory image works too, a few more steps may then be needed (autologin, VNC).
 
-The card set up with this guide was imaged on 2026-12-06: `F:\robot_system_images\jetson_backup_06_12_2026.img`.
-Writing it to a card of at least 125,671,833,600 bytes (balenaEtcher or Win32DiskImager) skips the setup; the
-boot files on the eMMC (next section) are still needed.
+The card set up with this guide was imaged on 2026-12-06: `F:\robot_system_images\jetson_backup_06_12_2026.zip`.
+Writing it to a card of at least 125,671,833,600 bytes (balenaEtcher takes the zip as it is) skips the setup;
+the boot files on the eMMC (next section) are still needed.
 
 The system is Ubuntu 18.04 (L4T R32.7.5). Its own Python is 3.6, too old for `google-genai`, so the
 project runs on a separate Python 3.12 in `.venv/`. The code does not use the Jetson GPU (Gemini runs in
