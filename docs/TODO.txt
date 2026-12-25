@@ -34,9 +34,3 @@ since they have no ability to do so.
     - then add code to monitor and handle the battery level.
         - signal user with sound when battery charge is too low.
         - power off the Jetson NANO when battery charge is too low.
-
-- change prompt for reasoning agent, with the current one, it does not respond to anything unrelated to controlling the
-robot.
-    - 2026-12-25: the prompt now also says to answer chat, questions and jokes (added with the eyes' expressions). Tried
-    from the PC with typed sentences: it chats. Still to check by voice on the robot.
-    - check if the new prompt is better
