@@ -27,7 +27,7 @@ from panel.eyes import (EyesAnimator, EyeSprites, MOODS, draw_eyes, eyes_dirty, 
                         _clip_convex, _clip_half_plane)
 from panel.frames import FrameClient  # noqa: E402
 from panel.hud import HudData  # noqa: E402
-from panel.mood import Mood, MoodTracker, speech_level  # noqa: E402
+from panel.mood import Mood, MoodTracker, speech_level, voice_expression  # noqa: E402
 from panel.screen_modes import ScreenModes, EYES, HUD, APP, SLEEP  # noqa: E402
 from test_panel import make_app, FakeLink, ROBOT_STATUS, JETSON_STATUS, fake_subprocess  # noqa: E402,F401
 
@@ -158,8 +158,13 @@ ROBOT = dict(ROBOT_STATUS['robot'], seconds_since_command=5.0, moving=False, obs
              target_reached_count=0, attitude={'roll': 0.0, 'pitch': 0.0, 'yaw': 0.0}, lidar=None)
 
 
-def voice(state='idle', mic_level=0.0, speech=()):
-    return {'enabled': True, 'state': state, 'mic_level': mic_level, 'speech': list(speech)}
+def voice(state='idle', mic_level=0.0, speech=(), expressions=()):
+    return {'enabled': True, 'state': state, 'mic_level': mic_level, 'speech': list(speech),
+            'expressions': list(expressions)}
+
+
+def expression(name, start, end, spoken=False):
+    return {'name': name, 'start': start, 'end': end, 'spoken': spoken}
 
 
 def test_moods_in_order_of_importance():
@@ -246,6 +251,65 @@ def test_speech_level_follows_the_clip_with_the_latency():
     assert speech_level({'speech': [clip]}, 100.06, latency=0.05) == (True, 0.1)
     assert speech_level({'speech': [clip]}, 100.3, latency=0.0) == (False, 0.0)
     assert speech_level(None, 100.0, latency=0.0) == (False, 0.0)
+
+
+# ---------------------------------------------------------------------- expressions of the voice's model
+
+def test_every_expression_has_eyes_of_its_own():
+    looks = [MOODS[name] for name in panel.VOICE_EXPRESSIONS]  # one without a look would show as idle
+    assert len(set(looks + [MOODS['idle'], MOODS['speaking'], MOODS['thinking']])) == len(looks) + 3
+
+
+def test_an_expression_replaces_the_speaking_eyes_but_not_the_voice_bars():
+    tracker = MoodTracker(speech_latency=0.25)
+    clip = {'start': 1000.0, 'interval': 0.05, 'levels': [60] * 100}
+    sad = expression('sad', 1000.0, 1005.0, spoken=True)
+    mood = tracker.choose(0, ROBOT, voice(speech=[clip], expressions=[sad]), wall_time=1001.0)
+    assert (mood.name, mood.bars, mood.level) == ('sad', 'speaking', 0.6)
+    # no tag, or one this panel does not know: the speaking eyes
+    assert tracker.choose(0, ROBOT, voice(speech=[clip]), wall_time=1001.0).name == 'speaking'
+    unknown = expression('disgusted', 1000.0, 1005.0, spoken=True)
+    assert tracker.choose(0, ROBOT, voice(speech=[clip], expressions=[unknown]), wall_time=1001.0).name == 'speaking'
+    assert tracker.choose(0, ROBOT, voice('listening', expressions=[sad]), wall_time=1001.0).name == 'listening'
+
+
+def test_an_expression_without_speech_in_order_of_importance():
+    tracker = MoodTracker(surprised_time=1.5)
+    happy = [expression('happy', 1000.0, 1003.0)]
+    # while the robot still acts on the request, too
+    mood = tracker.choose(0, ROBOT, voice('thinking', expressions=happy), wall_time=1001.0)
+    assert (mood.name, mood.bars, mood.caption) == ('happy', None, '')
+    assert tracker.choose(0, ROBOT, voice('thinking', expressions=happy), wall_time=1003.1).name == 'thinking'
+    angry = [expression('angry', 1000.0, 1003.0)]
+    assert tracker.choose(0, dict(ROBOT, obstacle_stop=True), voice(expressions=angry), wall_time=1001.0).name \
+        == 'surprised'
+    assert tracker.choose(5, None, voice(expressions=angry), wall_time=1001.0).name == 'offline'
+
+
+def test_the_expression_that_started_last_wins():
+    items = [expression('happy', 100.0, 110.0, spoken=True), expression('sad', 110.0, 115.0, spoken=True),
+             expression('angry', 104.0, 107.0)]
+    at = [voice_expression(voice(expressions=items), wall_time, latency=0.25)
+          for wall_time in (100.1, 100.3, 105.0, 108.0, 110.1, 110.3, 116.0)]
+    assert at == [None, 'happy', 'angry', 'happy', 'happy', 'sad', None]
+    assert voice_expression(None, 100.0, latency=0.0) is None
+    assert voice_expression({'state': 'idle'}, 100.0, latency=0.0) is None  # an older main program
+
+
+def test_the_pupils_pulse_with_the_voice_in_any_expression():
+    animator = EyesAnimator(seed=1)
+    settle(animator, 'angry', level=1.0)
+    assert abs(animator.look.pupil - (MOODS['angry'].pupil + 0.1)) < 0.01
+
+
+def test_an_expression_reaches_the_eyes_of_the_panel():
+    app = make_app(90, mode=EYES)
+    app.app_link = FakeLink('main_app', dict(ROBOT_STATUS, robot=dict(ROBOT)))
+    now = time.time()
+    app.jetson_link = FakeLink('jetson_app', dict(JETSON_STATUS, voice=voice(
+        expressions=[expression('sad', now, now + 60)])))
+    app.update_screen()
+    assert app.mood.name == 'sad' and app.eyes.mood == 'sad'
 
 
 # ---------------------------------------------------------------------- screen modes

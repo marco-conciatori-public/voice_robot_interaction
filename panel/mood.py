@@ -6,10 +6,12 @@ From the most to the least important:
   asleep     the robot is shutting down
   offline    the RDK X3 main app cannot be reached: nothing else is known
   listening  push-to-talk held (the microphone's level pulses the pupils and the bars)
-  speaking   an answer is playing (its loudness, followed in step with the voice)
+  speaking   an answer is playing (its loudness, followed in step with the voice), with the eyes of the
+             expression chosen for it, if any
   happy      the vision target was just reached
   surprised  the lidar is holding the robot back from an obstacle, or something just went wrong (a new alert:
              a program down, a thread in error), for surprised_time
+  an expression the voice's model chose (robot_link.panel.VOICE_EXPRESSIONS), without speech or lasting longer
   thinking   a question is waiting for its answer
   tracking   the vision mode sees its target: the pupils follow it
   searching  the vision mode does not see it: the eyes look left and right
@@ -20,12 +22,14 @@ From the most to the least important:
 import time
 from dataclasses import dataclass
 
+from robot_link import panel
+
 TRACKING_MAX_AGE = 1.5  # seconds: an older detection no longer counts as seeing the target
 
 
 @dataclass
 class Mood:
-    name: str
+    name: str              # the eyes' look (MOODS in eyes.py). While speaking it can be an expression: see bars
     caption: str = ''      # shown over the eyes; '' for none
     gaze: tuple = None     # (x, y) in -1..1, + = right / down on the screen: where the pupils look; None = the mood's
     level: float = 0.0     # 0-1 loudness of the voice
@@ -44,6 +48,22 @@ def speech_level(voice, wall_time: float, latency: float):
         if 0 <= index < len(levels):
             return True, levels[index] / 100
     return False, 0.0
+
+
+def voice_expression(voice, wall_time: float, latency: float):
+    """The expression the eyes should show at wall_time (one of panel.VOICE_EXPRESSIONS), None for none: of those
+    on now, the one that started last. latency: as in speech_level, for those that go with speech."""
+    chosen, chosen_start = None, None
+    for item in (voice or {}).get('expressions') or []:
+        try:
+            shift = latency if item.get('spoken') else 0.0
+            start, end, name = item['start'] + shift, item['end'] + shift, item['name']
+        except (AttributeError, KeyError, TypeError):
+            continue
+        if name in panel.VOICE_EXPRESSIONS and start <= wall_time < end \
+                and (chosen is None or start >= chosen_start):
+            chosen, chosen_start = name, start
+    return chosen
 
 
 class MoodTracker:
@@ -109,14 +129,17 @@ class MoodTracker:
         if voice_state == 'listening':
             return Mood('listening', 'LISTENING', level=float(voice.get('mic_level') or 0.0), bars='listening')
         playing, level = speech_level(voice, wall_time, self.speech_latency)
+        expression = voice_expression(voice, wall_time, self.speech_latency)
         if playing:
-            return Mood('speaking', '', level=level, bars='speaking')
+            return Mood(expression or 'speaking', '', level=level, bars='speaking')
         if now < self._happy_until:
             return Mood('happy', 'TARGET REACHED')
         if obstacle:
             return Mood('surprised', 'OBSTACLE')
         if now < self._surprised_until:
             return Mood('surprised', self._surprise_caption)
+        if expression is not None:
+            return Mood(expression)
         if voice_state == 'thinking':
             return Mood('thinking', 'THINKING')
 

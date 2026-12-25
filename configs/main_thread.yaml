@@ -12,6 +12,10 @@ verbose: 3
 # voice-only libraries (google genai, pyaudio, sounddevice) are never imported.
 enable_voice_interaction: True
 
+# Seconds an expression chosen by the voice's model stays on the panel's eyes (happy, sad, ...: the tags in the
+# prompt of service_interface.yaml). One that goes with a spoken answer lasts at least as long as the answer.
+expression_time: 3.0
+
 # Power the Jetson off when the RDK X3 shuts the robot down (Shut down on the touch panel, or the two buttons on the
 # robot's body held together), so its SD card never loses power mid-write. The RDK X3 supervisor announces it on
 # its link (robot_link.panel.MSG_POWER_OFF). No sudo: polkit lets the user of the active desktop session power

@@ -14,6 +14,7 @@ from sensors.camera import camera_demand
 from google_ai_studio import tts_service
 from google_ai_studio import rate_limit_guard
 from google_ai_studio import function_declarations
+from google_ai_studio.expressions import split_expression
 from google_ai_studio.rate_limit_guard import RateLimitGuard
 from google_ai_studio.reasoning_service import ReasoningService
 
@@ -28,7 +29,7 @@ class GoogleAIStudioService:
         """
         :param status_led: optional VoiceStatusLed, told when each request is done (it is red until then).
         :param activity: optional voice_activity.VoiceActivity, told while a speech synthesis call runs (the
-            touch panel's face still shows "thinking" then).
+            touch panel's face still shows "thinking" then) and which expression its eyes should show.
         """
         parameters = args.import_args(yaml_path=gc.CONFIG_FOLDER_PATH + 'service_interface.yaml', **kwargs)
         self.shared_variable_manager = shared_variable_manager
@@ -127,7 +128,12 @@ class GoogleAIStudioService:
             if self.verbose >= 1:
                 print(f'No usable audio notice for "{notice_key}", staying silent.')
             return
-        self.shared_variable_manager.add_to(queue_name='audio_to_play', value=pcm_bytes)
+        self.shared_variable_manager.add_to(queue_name='audio_to_play', value={'audio': pcm_bytes})
+
+    def _express(self, expression: str) -> None:
+        """Show the expression on the panel's eyes now, without speech; None (no tag in the reply) shows nothing."""
+        if expression is not None and self.activity is not None:
+            self.activity.express(expression)
 
     def run_reasoning_service(self) -> None:
         """
@@ -176,6 +182,11 @@ class GoogleAIStudioService:
         served locally). After each call its result is fed back so the model can look again and act
         again, until it produces a plain-text answer or the step budget runs out. Only the final
         textual answer is spoken; intermediate narration is printed when verbose.
+
+        Any reply may start with an expression tag for the eyes ("[happy] Done.", expressions.py). It is not a
+        function because every function call costs one more request (the model is asked again with its result),
+        and the free tier has few. With a spoken answer the eyes change when its sound starts; next to function
+        calls, or alone, right away.
 
         Every way this can end badly (rate limit, API error, step budget exhausted) has a pre-recorded
         clip, because the user is standing in front of the robot waiting for an answer and silence is
@@ -227,8 +238,10 @@ class GoogleAIStudioService:
                     final_text = text
                     reached_final_answer = True
                     break
-                if self.verbose >= 1 and text:
-                    print(f'(reasoning step {step}) {text}')
+                expression, narration = split_expression(text)
+                self._express(expression)
+                if self.verbose >= 1 and narration:
+                    print(f'(reasoning step {step}) {narration}')
                 next_contents = self._execute_function_calls(function_calls)
         finally:
             if not reached_final_answer:
@@ -241,10 +254,18 @@ class GoogleAIStudioService:
             # looks exactly like a crash from outside. Say that the attempt was given up on instead.
             self._play_notice('task_incomplete')
 
-        if final_text is not None:
+        expression, final_text = split_expression(final_text)
+        if final_text is None:
+            # the eyes are the whole answer (or there is none): no speech, no TTS request
+            self._express(expression)
+            if self.verbose >= 1 and reached_final_answer:
+                print(f'Answered without speech, expression: {expression}')
+        else:
             if self._tts_available():
-                self.shared_variable_manager.add_to(queue_name='tts_requests', value=final_text)
+                self.shared_variable_manager.add_to(queue_name='tts_requests',
+                                                    value={'text': final_text, 'expression': expression})
             else:
+                self._express(expression)
                 if self.verbose >= 1:
                     print(final_text)
                 if self.use_tts_service:
@@ -366,14 +387,15 @@ class GoogleAIStudioService:
                     # Enqueued before the cooldown started. The reasoning thread stops adding requests as
                     # soon as it sees the block (and is the one that announces it, since it knows a user
                     # is waiting), but whatever was already queued still arrives here.
+                    self._express(request['expression'])
                     if self.verbose >= 1:
-                        print(request)
+                        print(request['text'])
                     time.sleep(0.02)
                     continue
                 if self.activity is not None:
                     self.activity.tts_started()
                 try:
-                    self._synthesize(request)
+                    self._synthesize(**request)
                 finally:
                     if self.activity is not None:
                         self.activity.tts_finished()
@@ -383,12 +405,13 @@ class GoogleAIStudioService:
                 time.sleep(0.2)
             time.sleep(0.02)
 
-    def _synthesize(self, request: str) -> None:
-        """One speech synthesis request: the audio goes to audio_to_play, a failure is reported."""
+    def _synthesize(self, text: str, expression: str = None) -> None:
+        """One speech synthesis request: the audio goes to audio_to_play with the expression the eyes show while
+        it plays. A failure is reported, and the eyes show the expression all the same."""
         call_start = time.monotonic()
         try:
             audio_response = tts_service.text_to_speech(
-                text_input=request,
+                text_input=text,
                 client=self.client,
                 **self.tts_parameters,
                 verbose=self.verbose,
@@ -405,14 +428,16 @@ class GoogleAIStudioService:
                 print(f'TTS rate limit reached (429). Responses will be printed in the console '
                       f'for the next {self.tts_guard.remaining_cooldown():.0f} s.')
                 self._play_notice(notice_key)
+            self._express(expression)
             if self.verbose >= 1:
-                print(request)
+                print(text)
         else:
             # The quota is flowing again, so forget how bad it was before. Queued before the
             # answer itself, so "available again" is not heard after the proof of it.
             self._play_notice(self.tts_guard.register_success())
         if audio_response is not None:
-            self.shared_variable_manager.add_to(queue_name='audio_to_play', value=audio_response)
+            self.shared_variable_manager.add_to(queue_name='audio_to_play',
+                                                value={'audio': audio_response, 'expression': expression})
 
     def start_services(self) -> None:
         """

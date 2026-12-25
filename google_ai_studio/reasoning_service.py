@@ -116,7 +116,8 @@ class ReasoningService:
             function_calls = []
             for part in candidate.content.parts:
                 if part.text:
-                    text = part.text
+                    # all of it: an answer split in two parts has its expression tag in the first
+                    text = part.text if text is None else text + part.text
                 elif part.function_call:
                     function_calls.append(part.function_call)
                 else:

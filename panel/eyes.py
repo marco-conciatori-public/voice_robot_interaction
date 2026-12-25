@@ -41,7 +41,8 @@ class Look:
     pupil: float = 0.256     # pupil diameter, fraction of the eye height
     scale: float = 1.0       # size of the whole eye
     # the upper lid's edge: 0 = along the eye's slant (down towards the nose: a fierce look), 1 = level on the
-    # screen (calm). lid_top is its height at the eye's middle.
+    # screen (calm); below 0 fiercer, above 1 down towards the outer corners (sad). lid_top is its height at the
+    # eye's middle.
     lid_tilt: float = 1.0
 
     def values(self) -> tuple:
@@ -63,6 +64,10 @@ MOODS = {
     'sleepy':    Look(0.46, 0.0, 0.0, 0.16, 0.256, 0.96, 1.0),
     'offline':   Look(0.40, 0.0, 0.0, 0.12, 0.2, 0.96, 1.0),
     'asleep':    Look(0.97, 0.0, 0.0, 0.16, 0.256, 0.96, 0.0),  # closed: a sliver of the bottom of the eye
+    # only as expressions chosen by the voice's model (panel.VOICE_EXPRESSIONS), like happy, surprised and sleepy
+    'sad':       Look(0.30, 0.0, 0.0, 0.16, 0.28, 0.96, 2.6),
+    'angry':     Look(0.32, 0.0, 0.0, 0.06, 0.2, 1.02, -0.6),
+    'pensive':   Look(0.24, 0.0, 0.2, -0.12, 0.24, 1.0, 1.0),  # looks away on the other side than thinking
 }
 # seconds to get most of the way to a new look: the eyes close slowly when falling asleep, pop when surprised
 _LOOK_TIME = {'asleep': 0.7, 'sleepy': 0.4, 'surprised': 0.05}
@@ -92,7 +97,8 @@ class EyesAnimator:
 
     def update(self, now: float, mood: str, gaze=None, level: float = 0.0) -> None:
         """Advance to now. gaze: (x, y) in -1..1 where the pupils look (the target), None for the mood's own;
-        level: 0-1 loudness of the voice, which makes the pupils pulse while listening or speaking."""
+        level: 0-1 loudness of the voice, which makes the pupils pulse (whatever the mood: an answer can be spoken
+        with any expression); 0 outside listening and speaking."""
         dt = min(max(now - self.last_time, 0.0), 0.5)
         self.last_time = now
         if mood not in MOODS:
@@ -120,7 +126,7 @@ class EyesAnimator:
             pupil_x, pupil_y = target.pupil_x, target.pupil_y
 
         self.level += (level - self.level) * (1 - math.exp(-dt / 0.06)) if dt > 0 else 0.0
-        pupil = target.pupil + (0.1 * self.level if mood in ('listening', 'speaking') else 0.0)
+        pupil = target.pupil + 0.1 * self.level
         target = replace(target, pupil_x=pupil_x, pupil_y=pupil_y, pupil=pupil)
 
         look_step = 1 - math.exp(-dt / _LOOK_TIME.get(mood, _LOOK_TIME_DEFAULT)) if dt > 0 else 0.0

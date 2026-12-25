@@ -10,6 +10,7 @@ same goes for a YAML key that no longer matches the parameter it feeds.
 Nothing here calls an API or opens a device, so it runs anywhere the repository does.
 """
 
+import re
 import inspect
 import wave
 from pathlib import Path
@@ -22,6 +23,7 @@ from google_ai_studio import tts_service
 from google_ai_studio.rate_limit_guard import RateLimitGuard
 from google_ai_studio.reasoning_service import ReasoningService
 from robot_link import endpoints
+from robot_link.panel import VOICE_EXPRESSIONS
 
 CONFIG_FOLDER = Path(gc.CONFIG_FOLDER_PATH)
 ASSETS_FOLDER = Path(gc.ASSETS_FOLDER_PATH)
@@ -141,6 +143,15 @@ class TestServiceInterfaceConfig:
         # One step only ever produces an answer or a single action, so a budget of 1 disables the
         # observe-act loop the prompt tells the model to use.
         assert config['max_reasoning_steps'] >= 2
+
+    def test_the_prompt_teaches_exactly_the_expressions_there_are(self, config):
+        # A tag the code does not know leaves the eyes as they are; one the prompt leaves out is never used.
+        listed = re.findall(r'^- \[(\w+)\]', config['reasoning_parameters']['prompt_template'], re.MULTILINE)
+        assert sorted(listed) == sorted(VOICE_EXPRESSIONS)
+
+    def test_the_expression_time_is_a_usable_number_of_seconds(self):
+        # The panel hears of an expression up to half a second late (JETSON_APP_STATUS_INTERVAL).
+        assert load_config('main_thread.yaml')['expression_time'] >= 1
 
 
 class TestThreadHealthConfig:

@@ -7,7 +7,9 @@ What the voice interaction is doing, for the touch panel's face (robot_link.pane
 - speech: the clips being played or waiting to be, each with its start time and its loudness every
   LEVEL_INTERVAL seconds. The clips go to the RDK X3 one after the other and it plays them in that order, so
   each starts when the one before ends. The panel runs on this machine, on the same clock, so it follows the
-  loudness by itself between two status messages: its eyes "talk" in step with the voice.
+  loudness by itself between two status messages: its eyes "talk" in step with the voice;
+- expressions: what the model wants its eyes to show with an answer (google_ai_studio/expressions.py), each with
+  its start and end. One that goes with speech lasts as long as its clip, any other expression_time seconds.
 
 Several threads report here (the microphone listener, the reasoning and TTS services, the main loop that sends
 the audio), so the state lives under a lock.
@@ -24,7 +26,7 @@ LEVEL_INTERVAL = 0.05  # seconds of audio per loudness value
 QUIET_DB = 40.0
 LOUD_DB = 80.0
 MIC_LEVEL_DECAY = 0.5  # seconds for the microphone level to fall back to 0 without new audio
-SPEECH_KEEP = 1.0  # seconds a clip stays in the list after it has ended
+SPEECH_KEEP = 1.0  # seconds a clip or an expression stays in the list after it has ended
 
 
 def loudness(samples) -> float:
@@ -44,23 +46,27 @@ def speech_levels(pcm_bytes: bytes, sample_rate: int, interval: float = LEVEL_IN
 
 
 class VoiceActivity:
-    def __init__(self, enabled: bool, speaker_sample_rate: int, status_led=None, shared_variable_manager=None):
+    def __init__(self, enabled: bool, speaker_sample_rate: int, status_led=None, shared_variable_manager=None,
+                 expression_time: float = 3.0):
         """
         :param enabled: whether the voice interaction runs at all (main_thread.yaml enable_voice_interaction).
         :param speaker_sample_rate: sample rate of the clips sent to the speakers (mono int16).
         :param status_led: the VoiceStatusLed, which already knows whether the button is held and whether
             recordings are waiting for an answer; None while voice is disabled.
         :param shared_variable_manager: to see the speech synthesis requests and the clips not sent yet.
+        :param expression_time: seconds an expression stays on the eyes; with a longer clip, as long as the clip.
         """
         self.enabled = enabled
         self.speaker_sample_rate = speaker_sample_rate
         self.status_led = status_led
         self.shared_variable_manager = shared_variable_manager
+        self.expression_time = expression_time
         self._lock = threading.Lock()
         self._tts_busy = 0
         self._mic_level = 0.0
         self._mic_level_time = 0.0
         self._speech = []  # dicts: start, interval, levels, end
+        self._expressions = []  # dicts: name, start, end, spoken
 
     # ------------------------------------------------------------------ reports
 
@@ -81,17 +87,34 @@ class VoiceActivity:
             self._mic_level = max(level, self._current_mic_level(now))
             self._mic_level_time = now
 
-    def speech_sent(self, pcm_bytes: bytes) -> None:
-        """A clip was just sent to the speakers. It plays after the ones still playing."""
+    def express(self, expression: str) -> None:
+        """Show an expression (robot_link.panel.VOICE_EXPRESSIONS) from now, without speech."""
+        now = time.time()
+        with self._lock:
+            self._prune(now)
+            self._expressions.append({'name': expression, 'start': now, 'end': now + self.expression_time,
+                                      'spoken': False})
+
+    def speech_sent(self, pcm_bytes: bytes, expression: str = None) -> None:
+        """A clip was just sent to the speakers. It plays after the ones still playing, and the expression, if
+        any, shows with it."""
         levels = speech_levels(pcm_bytes, self.speaker_sample_rate)
         duration = len(pcm_bytes) / 2 / self.speaker_sample_rate
         now = time.time()
         with self._lock:
             # also pruned here: snapshot() runs only while a panel is connected
-            self._speech = [clip for clip in self._speech if clip['end'] + SPEECH_KEEP > now]
+            self._prune(now)
             start = max([now] + [clip['end'] for clip in self._speech])
             self._speech.append({'start': start, 'interval': LEVEL_INTERVAL, 'levels': levels,
                                  'end': start + duration})
+            if expression is not None:
+                self._expressions.append({'name': expression, 'start': start,
+                                          'end': start + max(duration, self.expression_time), 'spoken': True})
+
+    def _prune(self, now: float) -> None:
+        """Drop what ended a while ago (the lock is held)."""
+        self._speech = [clip for clip in self._speech if clip['end'] + SPEECH_KEEP > now]
+        self._expressions = [item for item in self._expressions if item['end'] + SPEECH_KEEP > now]
 
     # ------------------------------------------------------------------ reading
 
@@ -118,12 +141,15 @@ class VoiceActivity:
     def snapshot(self) -> dict:
         """The 'voice' dict of the panel status (layout in robot_link/panel.py)."""
         if not self.enabled:
-            return {'enabled': False, 'state': 'idle', 'mic_level': 0.0, 'speech': []}
+            return {'enabled': False, 'state': 'idle', 'mic_level': 0.0, 'speech': [], 'expressions': []}
         state = self.state()
         now = time.time()
         with self._lock:
-            self._speech = [clip for clip in self._speech if clip['end'] + SPEECH_KEEP > now]
+            self._prune(now)
             speech = [{'start': round(clip['start'], 3), 'interval': clip['interval'], 'levels': clip['levels']}
                       for clip in self._speech]
+            expressions = [dict(item, start=round(item['start'], 3), end=round(item['end'], 3))
+                           for item in self._expressions]
             mic_level = round(self._current_mic_level(time.monotonic()), 2) if state == 'listening' else 0.0
-        return {'enabled': True, 'state': state, 'mic_level': mic_level, 'speech': speech}
+        return {'enabled': True, 'state': state, 'mic_level': mic_level, 'speech': speech,
+                'expressions': expressions}

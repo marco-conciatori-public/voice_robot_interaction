@@ -1065,7 +1065,7 @@ class PanelApp:
             self.was_drafting = drafting
         if isinstance(voice, dict) and voice.get('state') not in (None, 'idle'):
             self.screen.note_activity(now)
-        if self.mood.name == 'speaking':
+        if self.mood.bars == 'speaking':
             self.screen.note_activity(now)
         # typing a password, holding a phone up to the camera or waiting for a join: the app stays longer
         hold = self.wifi.input is not None or self.wifi.qr_open or self.wifi.joining()

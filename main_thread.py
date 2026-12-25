@@ -46,7 +46,8 @@ def main_thread(**kwargs):
     # listening, thinking, speaking, see voice_activity.py) starts first, so the panel shows the threads even if
     # what follows fails; the arm camera frames are for its HUD.
     voice_activity = VoiceActivity(enabled=enable_voice_interaction, speaker_sample_rate=endpoints.SPEAKER_SAMPLE_RATE,
-                                   shared_variable_manager=shared_variable_manager)
+                                   shared_variable_manager=shared_variable_manager,
+                                   expression_time=parameters['expression_time'])
     # The arm camera, built here because the card drafting reserves it (its thread starts further down). The
     # drafting runs in the RDK X3's drafting sub-mode, told over the command channel; the panel shows it through
     # the status and the frames below.
@@ -55,7 +56,7 @@ def main_thread(**kwargs):
     # sends to the RDK X3's speaker, so the two never talk over each other on the one connection.
     draft_service = DraftService(
         usb_camera=usb_camera,
-        play_audio=lambda pcm: shared_variable_manager.add_to(queue_name='audio_to_play', value=pcm),
+        play_audio=lambda pcm: shared_variable_manager.add_to(queue_name='audio_to_play', value={'audio': pcm}),
     )
     draft_service.start()
     start_panel_status_server(voice_activity=voice_activity, draft_service=draft_service, verbose=verbose)
@@ -175,14 +176,15 @@ def main_thread(**kwargs):
 
     while True:
         thread_health.beat()
-        # the voice's answers and the drafting's picks
+        # the voice's answers and the drafting's picks: the PCM in 'audio' and, for an answer, the 'expression' the
+        # eyes show while it plays
         audio_to_play = shared_variable_manager.pop_from(queue_name='audio_to_play')
         if audio_to_play is not None:
             if verbose >= 2:
                 print(f'Audio response received.')
             # The speakers are on the RDK X3 (via the ReSpeaker); send the PCM there to be played.
-            speaker_client.send_audio(audio_to_play)
-            voice_activity.speech_sent(audio_to_play)
+            speaker_client.send_audio(audio_to_play['audio'])
+            voice_activity.speech_sent(audio_to_play['audio'], expression=audio_to_play.get('expression'))
         else:
             time.sleep(0.2)
         time.sleep(0.05)

@@ -116,7 +116,32 @@ def test_mic_level_only_while_listening():
 
 def test_disabled_voice_is_always_idle():
     activity = VoiceActivity(enabled=False, speaker_sample_rate=RATE)
-    assert activity.snapshot() == {'enabled': False, 'state': 'idle', 'mic_level': 0.0, 'speech': []}
+    assert activity.snapshot() == {'enabled': False, 'state': 'idle', 'mic_level': 0.0, 'speech': [],
+                                   'expressions': []}
+
+
+def test_an_expression_lasts_as_long_as_its_speech():
+    activity, _, _ = make_activity()
+    activity.speech_sent(tone(1.0, 5000))
+    activity.speech_sent(tone(5.0, 5000), expression='sad')  # waits for the first clip, which has none
+    activity.speech_sent(tone(0.5, 5000), expression='happy')  # shorter than expression_time
+    speech, expressions = activity.snapshot()['speech'], activity.snapshot()['expressions']
+    assert [(item['name'], item['spoken']) for item in expressions] == [('sad', True), ('happy', True)]
+    assert [item['start'] for item in expressions] == [clip['start'] for clip in speech[1:]]
+    assert [round(item['end'] - item['start'], 2) for item in expressions] == [5.0, activity.expression_time]
+
+
+def test_an_expression_without_speech_starts_now_and_goes(monkeypatch):
+    activity, _, _ = make_activity()
+    now = [time.time()]
+    monkeypatch.setattr(voice_activity.time, 'time', lambda: now[0])
+    activity.express('surprised')
+    snapshot = activity.snapshot()
+    assert snapshot['speech'] == [] and snapshot['expressions'] == [
+        {'name': 'surprised', 'start': round(now[0], 3), 'end': round(now[0] + activity.expression_time, 3),
+         'spoken': False}]
+    now[0] += activity.expression_time + voice_activity.SPEECH_KEEP + 0.1
+    assert activity.snapshot()['expressions'] == []
 
 
 def test_frame_server_streams_new_frames_and_keeps_the_camera_wanted():
