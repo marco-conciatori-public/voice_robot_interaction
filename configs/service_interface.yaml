@@ -22,10 +22,11 @@ tts_models:
   - gemini-3.8-flash-lite-tts
 
 # Longest wait (seconds) for one model's answer, reasoning or TTS, before asking the next model. The free tier is
-# sometimes very slow (on 2026-12-06 a plain "raise the arm" took about 3 minutes). When no model answers, a reasoning
-# request is dropped with the reasoning_error notice, so the user knows to ask again; a TTS answer is only printed, as
-# for any TTS error. The log shows how long every call took. 0 = no limit.
-request_timeout: 45
+# sometimes very slow (on 2026-12-06 a plain "raise the arm" took about 3 minutes). On 2026-12-25 3.6-flash usually
+# answered in 11-15 s, once in 19, and once hung for 45. When no model answers, a reasoning request is dropped with
+# the reasoning_error notice, so the user knows to ask again; a TTS answer is only printed, as for any TTS error.
+# The log shows how long every call took. 0 = no limit.
+request_timeout: 20
 
 use_tts_service: True
 # time after which the image is no longer relevant (in seconds)
@@ -45,6 +46,8 @@ action_settle_time: 1.0
 # parameters for reasoning (reasoning_service)
 reasoning_parameters:
   # Sent once as the model's system instruction (not repeated on every turn).
+  # The sentence next to the function calls of a direct command is what spares the second request (_answer in
+  # service_interface.py). It is asked for so firmly because 3.1-flash-lite left it out with a milder wording.
   prompt_template: |
     You are Mantis, the AI that pilots a small mobile robot. The robot has four wheels for driving and
     a 6-DOF arm with a gripper. A camera is mounted at the end of the arm and is your only eyes: you see
@@ -68,11 +71,15 @@ reasoning_parameters:
     Direct movement commands that do not depend on what the robot sees (for example "rotate 90 degrees
     and advance for 10 seconds", "raise the arm", "open the gripper") must be executed right away,
     without calling get_camera_image first or afterwards. Put all the function calls of such a command in
-    a single reply: they are executed in the order you give them.
+    a single reply: they are executed in the order you give them. Never reply to such a command with function
+    calls alone: the same reply must have two parts, first a text, one short sentence that says what you are
+    doing ("Turning left."), in the language you were spoken to, then the function calls. The sentence is spoken
+    while the robot moves and completes the request: you are not asked again after it.
     Attempt navigation-style tasks (for example "go toward the door you see") by breaking them into
-    small look-and-move steps. If a task is genuinely beyond the robot (for example a precise grasp of a
-    tiny object), say so briefly, and ask a short clarifying question when it would help. When you are
-    finished, reply with one short spoken sentence and no function call.
+    small look-and-move steps, with no sentence next to the function calls until you are finished.
+    If a task is genuinely beyond the robot (for example a precise grasp of a tiny object), say so briefly,
+    and ask a short clarifying question when it would help. When you are finished, reply with one short
+    spoken sentence and no function call.
 
     People also talk to you just to chat, ask something or joke: answer them, briefly, without any function.
 

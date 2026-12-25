@@ -7,6 +7,7 @@ day) spent on an answer that needed none.
 """
 
 import pytest
+from google.genai import types
 
 from google_ai_studio import service_interface
 from google_ai_studio.expressions import split_expression
@@ -49,8 +50,11 @@ class FakeReasoning:
         self.requests += 1
         return self.replies.pop(0)
 
+    def add_to_history(self, contents):
+        self.contents.extend(contents)
+
     def truncate_history(self, length):
-        pass
+        del self.contents[length:]
 
 
 class FakeActivity:
@@ -82,9 +86,14 @@ def make_service(replies, use_tts=True):
 
     def execute(function_calls):
         service.expressions_at_action = list(service.activity.expressions)
-        return []
+        service.queued_at_action = queued(service, 'tts_requests')
+        return [f'result of {call.name}' for call in function_calls]
     service._execute_function_calls = execute
     return service
+
+
+LOOK = types.FunctionCall(name='get_camera_image')
+MOVE = types.FunctionCall(name='move_arm', args={'z_axis': 0.3})
 
 
 def queued(service, queue_name):
@@ -116,10 +125,49 @@ def test_a_tag_alone_is_a_whole_answer_without_speech():
 
 
 def test_a_tag_next_to_function_calls_shows_before_the_robot_moves():
-    service = make_service([('[pensive] Let me see.', ['a call']), ('Done.', [])])
+    service = make_service([('[pensive]', [MOVE]), ('Done.', [])])
     service._handle_reasoning_request({'audio_bytes': b''})
     assert service.expressions_at_action == ['pensive']
     assert queued(service, 'tts_requests') == [{'text': 'Done.', 'expression': None}]
+
+
+def test_a_direct_command_is_answered_while_the_robot_moves():
+    service = make_service([('[happy] Raising the arm.', [MOVE, MOVE])])
+    service._handle_reasoning_request({'audio_bytes': b''})
+    answer = [{'text': 'Raising the arm.', 'expression': 'happy'}]
+    assert service.queued_at_action == answer, 'the sentence waited for the move'
+    assert queued(service, 'tts_requests') == answer
+    assert service.reasoning_service.requests == 1, 'a request spent on an answer already given'
+    # without the results the API would refuse the next request
+    assert service.reasoning_service.contents == ['result of move_arm'] * 2
+
+
+def test_a_sentence_does_not_end_a_task_that_needs_the_camera():
+    # "go to the door": the comments between the steps are not the answer, or the robot would stop after the first
+    service = make_service([('Let me look.', [LOOK]), ('I see it, going there.', [MOVE]), ('', [LOOK]),
+                            ('I am at the door.', [])])
+    service._handle_reasoning_request({'audio_bytes': b''})
+    assert service.reasoning_service.requests == 4
+    assert queued(service, 'tts_requests') == [{'text': 'I am at the door.', 'expression': None}]
+
+
+def test_a_command_that_breaks_half_way_leaves_nothing_in_the_transcript():
+    # a function call without its result would make the API refuse every later request
+    service = make_service([('Raising the arm.', [MOVE])])
+
+    def fail(function_calls):
+        raise RuntimeError('no link')
+    service._execute_function_calls = fail
+    service.reasoning_service.contents = ['before']
+    send = service.reasoning_service.send
+
+    def send_and_remember(new_contents, model_name):
+        service.reasoning_service.contents += ['question', 'call']
+        return send(new_contents, model_name)
+    service.reasoning_service.send = send_and_remember
+    with pytest.raises(RuntimeError):
+        service._handle_reasoning_request({'audio_bytes': b''})
+    assert service.reasoning_service.contents == ['before']
 
 
 def test_the_eyes_answer_when_the_voice_cannot(monkeypatch):

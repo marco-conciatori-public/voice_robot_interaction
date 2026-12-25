@@ -61,6 +61,10 @@ class ReasoningService:
         """
         del self.contents[length:]
 
+    def add_to_history(self, contents: list) -> None:
+        """Add turns the model is not asked about now: it reads them with the next request."""
+        self.contents.extend(contents)
+
     def build_user_content(self, audio_bytes: bytes = None, image_bytes: bytes = None) -> types.Content:
         """
         Wrap a raw audio or image prompt into a user-role Content ready to send.

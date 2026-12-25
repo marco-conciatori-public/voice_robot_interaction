@@ -30,9 +30,9 @@ threads:
     warn_after: 10
     error_after: 30
   reasoning_service:  # beats between requests and at each call of a model, which waits up to request_timeout
-    warn_after: 150   # (45 s, service_interface.yaml), then acts and waits for the camera
+    warn_after: 150   # (20 s, service_interface.yaml), then acts and waits for the camera
     error_after: 300
-  tts_service:  # beats at each call of a model, which waits up to request_timeout (45 s)
+  tts_service:  # beats at each call of a model, which waits up to request_timeout (20 s)
     warn_after: 150
     error_after: 300
   ethernet_client_sender:  # 0.3 s poll of the function calls to send

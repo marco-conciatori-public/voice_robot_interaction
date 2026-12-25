@@ -228,6 +228,12 @@ class GoogleAIStudioService:
         again, until it produces a plain-text answer or the step budget runs out. Only the final
         textual answer is spoken; intermediate narration is printed when verbose.
 
+        A direct command ("raise the arm") is over in one step: the prompt asks for the closing sentence next to
+        its function calls, so it is spoken while the robot moves and the model is not asked again, which would
+        cost the wait for the move, one more answer and one more of the day's few requests. Once the robot has
+        looked through the camera, a sentence next to a move is only narration: there the model has to see the
+        effect of the move before it can say how it went.
+
         Any reply may start with an expression tag for the eyes ("[happy] Done.", expressions.py). It is not a
         function because every function call costs one more request (the model is asked again with its result),
         and the free tier has few. With a spoken answer the eyes change when its sound starts; next to function
@@ -265,6 +271,7 @@ class GoogleAIStudioService:
         history_start = len(self.reasoning_service.contents)
         final_text = None
         reached_final_answer = False
+        has_looked = False
         try:
             for step in range(self.max_reasoning_steps):
                 try:
@@ -279,10 +286,17 @@ class GoogleAIStudioService:
                     final_text = text
                     reached_final_answer = True
                     break
-                expression, narration = split_expression(text)
+                expression, sentence = split_expression(text)
+                has_looked = has_looked or any(call.name == 'get_camera_image' for call in function_calls)
+                if sentence and not has_looked:
+                    self._answer(text=sentence, expression=expression)
+                    # the API wants the results of the calls in the transcript before the next request
+                    self.reasoning_service.add_to_history(self._execute_function_calls(function_calls))
+                    reached_final_answer = True
+                    return
                 self._express(expression)
-                if self.verbose >= 1 and narration:
-                    print(f'(reasoning step {step}) {narration}')
+                if self.verbose >= 1 and sentence:
+                    print(f'(reasoning step {step}) {sentence}')
                 next_contents = self._execute_function_calls(function_calls)
         finally:
             if not reached_final_answer:
@@ -302,18 +316,23 @@ class GoogleAIStudioService:
             if self.verbose >= 1 and reached_final_answer:
                 print(f'Answered without speech, expression: {expression}')
         else:
-            if self._tts_available():
-                self.shared_variable_manager.add_to(queue_name='tts_requests',
-                                                    value={'text': final_text, 'expression': expression})
-            else:
-                self._express(expression)
-                if self.verbose >= 1:
-                    print(final_text)
-                if self.use_tts_service:
-                    # There is an answer and it cannot be spoken. Repeating why (subject to the guard's
-                    # own interval) is the only feedback the user gets, since with TTS in a cooldown
-                    # every question from here on is met with silence.
-                    self._play_notice(self.tts_guard.notice_while_blocked())
+            self._answer(text=final_text, expression=expression)
+
+    def _answer(self, text: str, expression: str = None) -> None:
+        """Have an answer spoken, with the expression the eyes show meanwhile. If it cannot be, it is printed and
+        the eyes show the expression right away."""
+        if self._tts_available():
+            self.shared_variable_manager.add_to(queue_name='tts_requests',
+                                                value={'text': text, 'expression': expression})
+        else:
+            self._express(expression)
+            if self.verbose >= 1:
+                print(text)
+            if self.use_tts_service:
+                # There is an answer and it cannot be spoken. Repeating why (subject to the guard's
+                # own interval) is the only feedback the user gets, since with TTS in a cooldown
+                # every question from here on is met with silence.
+                self._play_notice(self.tts_guard.notice_while_blocked())
 
     def _log_call_duration(self, call_name: str, model_name: str, start: float, failed: bool = False) -> None:
         """
