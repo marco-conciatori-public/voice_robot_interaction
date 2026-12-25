@@ -4,11 +4,28 @@ api_key_file_path: /home/jetson/GIT/voice_robot_interaction/google_ai_studio/gem
 # Gemini API version. google-genai 3.x defaults to the stable 'v1', which rejects the preview TTS voice settings
 # ("Unknown name speechConfig"); 2.x defaulted to 'v1beta'. Also read by scripts/create_message_audio.py.
 api_version: v1beta
-# Longest wait (seconds) for one Gemini answer, reasoning or TTS. The free tier is sometimes very slow (on
-# 2026-12-06 a plain "raise the arm" took about 3 minutes). After this a reasoning request is dropped with the
-# reasoning_error notice, so the user knows to ask again; a TTS answer is only printed, as for any TTS error.
-# The log shows how long every call took. 0 = no limit.
-request_timeout: 120
+
+# The models, the preferred one first. The free tier counts the requests of each model apart (about 20 a day), so when
+# one is used up, overloaded, slower than request_timeout or retired, the next one answers, even in the middle of a
+# conversation. Only when all are used up does the robot say so. Daily limits: https://aistudio.google.com/rate-limit
+# Tried on 2026-12-25 (3 requests each): 3.6-flash right but 13 s an answer; 3.1-flash-lite right in under 1 s;
+# 3.5-flash-lite 1-2 s, but it merged "turn, then go forward" into one curve; 3.8-flash always overloaded, so last.
+reasoning_models:
+  - gemini-3.6-flash
+  - gemini-3.1-flash-lite
+  - gemini-3.5-flash-lite
+  - gemini-3.8-flash
+# scripts/create_message_audio.py records with the first of these. gemini-3.1-flash-tts-preview, used until
+# 2026-12-25, is switched off on 2027-01-30.
+tts_models:
+  - gemini-3.8-flash-tts
+  - gemini-3.8-flash-lite-tts
+
+# Longest wait (seconds) for one model's answer, reasoning or TTS, before asking the next model. The free tier is
+# sometimes very slow (on 2026-12-06 a plain "raise the arm" took about 3 minutes). When no model answers, a reasoning
+# request is dropped with the reasoning_error notice, so the user knows to ask again; a TTS answer is only printed, as
+# for any TTS error. The log shows how long every call took. 0 = no limit.
+request_timeout: 45
 
 use_tts_service: True
 # time after which the image is no longer relevant (in seconds)
@@ -27,7 +44,6 @@ action_settle_time: 1.0
 
 # parameters for reasoning (reasoning_service)
 reasoning_parameters:
-  model_name: gemini-3.5-flash
   # Sent once as the model's system instruction (not repeated on every turn).
   prompt_template: |
     You are Mantis, the AI that pilots a small mobile robot. The robot has four wheels for driving and
@@ -80,16 +96,13 @@ reasoning_parameters:
 
 # parameters for text-to-speech (tts_service)
 tts_parameters:
-  model_name: gemini-3.1-flash-tts-preview
   voice_name: enceladus
 #  voice_name: kore
   save_file: False
 
-# What happens when a Gemini model answers 429, applied separately to the reasoning service and the TTS
-# service (each keeps its own cooldown: they call different models, so exhausting one quota says nothing
-# about the other). On the free tier a 429 is usually the per-minute rate limit, which clears by itself,
-# so the service goes quiet for a cooldown instead of being disabled for the whole run. The retryDelay
-# the server asks for wins whenever the error carries one.
+# What happens when a Gemini model answers 429, for each model of the reasoning service and of the TTS service: it is
+# not called for a cooldown, and the next model takes over. With every model of a service in its cooldown, that
+# service goes quiet, never for the whole run. The retryDelay the server asks for wins whenever the error carries one.
 rate_limit:
   # Wait (seconds) used when the 429 carries no retryDelay.
   default_cooldown: 60
@@ -103,6 +116,9 @@ rate_limit:
   # is there to stop is the robot talking over itself when several requests arrive at once, and a long
   # gap would leave someone who asks again during a cooldown with no answer at all.
   min_notice_interval: 20
+  # Seconds a model that was overloaded or too slow is asked only after the others, so that a request of several steps
+  # does not wait for it at every step.
+  unavailable_pause: 300
 
 # Pre-recorded clips for the situations where the robot cannot speak for itself, looked up in the
 # assets folder. None of these can be generated on demand, since the whole point of most of them is
@@ -110,14 +126,14 @@ rate_limit:
 # where the exact wording of each one is kept; they must be mono 16 bit at the speaker sample rate
 # (24 kHz), which that script guarantees. Anything missing or in the wrong format is reported at
 # startup and then simply not played. Leave a value empty to say nothing in that situation.
-#   *_minute_limit    the service hit the per-minute rate limit and is now in a cooldown. Also repeated
+#   *_minute_limit    every model of the service is in a cooldown, a per-minute one at least. Also repeated
 #                     (at most once per min_notice_interval) if a request arrives while it is running.
-#   *_day_limit       the daily quota is gone. Said once, not once per cooldown: it will not come back
+#   *_day_limit       every model's daily quota is gone. Said once, not once per cooldown: it will not come back
 #                     today, so there is nothing further to announce.
 #   *_available       a per-minute cooldown ran out, or a call went through again after a daily one.
 #                     Played without waiting for a request, which is what the *_minute_limit wording
 #                     promises: the user should not have to guess when it is worth asking again.
-#   reasoning_error   a reasoning call failed for a reason other than a quota, and the request was lost.
+#   reasoning_error   no model answered, for a reason other than a quota, and the request was lost.
 #   task_incomplete   the model used up max_reasoning_steps without arriving at an answer.
 audio_notices:
   reasoning_minute_limit: reasoning_minute_limit.wav

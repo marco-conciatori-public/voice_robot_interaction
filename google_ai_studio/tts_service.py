@@ -1,4 +1,5 @@
-import time
+import io
+import wave
 from pathlib import Path
 
 from google import genai
@@ -6,18 +7,35 @@ from google.genai import types
 
 import utils
 import global_constants as gc
+from robot_link import endpoints
+
+
+def bare_pcm(data: bytes) -> bytes:
+    """
+    The PCM frames of a speech model's answer. The Gemini 3.8 models send a WAV file, the earlier ones the bare
+    frames; the RDK X3 plays every byte it gets, so a header would be heard as a burst of noise.
+    """
+    if data[:4] != b'RIFF':
+        return data
+    with wave.open(io.BytesIO(data), mode='rb') as recording:
+        audio_format = (recording.getnchannels(), recording.getsampwidth(), recording.getframerate())
+        if audio_format != (1, 2, endpoints.SPEAKER_SAMPLE_RATE):
+            raise ValueError(f'The speech came as (channels, bytes per sample, rate) {audio_format}, but the '
+                             f'speakers need mono 16 bit at {endpoints.SPEAKER_SAMPLE_RATE} Hz.')
+        return recording.readframes(recording.getnframes())
 
 
 def text_to_speech(text_input: str,
                    client: genai.Client,
-                   model_name: str = 'gemini-2.5-flash-preview-tts',
+                   model_name: str,
                    voice_name: str = 'kore',
                    save_file: bool = False,
                    verbose: int = 0
                    ):
     """
     Generates speech from text using Google AI Studio's TTS model.
-    This function sends a text prompt to the TTS model and saves the generated audio to a file.
+    This function sends a text prompt to the TTS model and returns the audio as bare PCM frames (mono, 16 bit,
+    endpoints.SPEAKER_SAMPLE_RATE), saved to a file too with save_file.
     """
     if verbose >= 3:
         print(f'Generating speech for text:\n\t{text_input}')
@@ -33,7 +51,7 @@ def text_to_speech(text_input: str,
             ),
         )
     )
-    data = response.candidates[0].content.parts[0].inline_data.data
+    data = bare_pcm(response.candidates[0].content.parts[0].inline_data.data)
 
     if save_file:
         # Ensure the output folder exists

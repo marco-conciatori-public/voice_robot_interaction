@@ -45,7 +45,7 @@ class FakeReasoning:
     def build_user_content(self, **request):
         return request
 
-    def send(self, new_contents):
+    def send(self, new_contents, model_name):
         self.requests += 1
         return self.replies.pop(0)
 
@@ -67,9 +67,10 @@ def make_service(replies, use_tts=True):
     service.shared_variable_manager = SharedVariableManager()
     service.activity = FakeActivity()
     service.reasoning_service = FakeReasoning(replies)
-    limits = {'default_cooldown': 60, 'max_cooldown': 900, 'backoff_factor': 2, 'min_notice_interval': 20}
-    service.reasoning_guard = RateLimitGuard(name='reasoning', **limits)
-    service.tts_guard = RateLimitGuard(name='tts', **limits)
+    limits = {'default_cooldown': 60, 'max_cooldown': 900, 'backoff_factor': 2, 'min_notice_interval': 20,
+              'unavailable_pause': 300}
+    service.reasoning_guard = RateLimitGuard(name='reasoning', model_names=['a model'], **limits)
+    service.tts_guard = RateLimitGuard(name='tts', model_names=['a speech model'], **limits)
     service.notice_audio = {}
     service.use_tts_service = use_tts
     service.tts_parameters = {}

@@ -13,7 +13,7 @@ again.
 Two things make the result usable by the robot rather than merely correct-sounding:
 
   - The model and voice are read from the robot's own configs/service_interface.yaml
-    ('tts_parameters'), and the call goes through the same google_ai_studio.tts_service function the
+    ('tts_models', the first one, and 'tts_parameters'), and the call goes through the same google_ai_studio.tts_service function the
     robot uses, so a recording cannot drift from what the robot itself would have said.
   - The file is written as mono 16 bit at robot_link.endpoints.SPEAKER_SAMPLE_RATE and re-opened
     afterwards to confirm it. The playback path does not tolerate anything else: the Jetson strips
@@ -99,7 +99,7 @@ def create_message_audio(**kwargs) -> Path:
     tts_config_path = PROJECT_ROOT / parameters['tts_config_file']
     tts_config = args.import_args(yaml_path=str(tts_config_path))
     tts_parameters = tts_config['tts_parameters']
-    model_name = tts_parameters['model_name']
+    model_name = tts_config['tts_models'][0]
     voice_name = tts_parameters['voice_name']
 
     api_key_path = PROJECT_ROOT / parameters['api_key_file']

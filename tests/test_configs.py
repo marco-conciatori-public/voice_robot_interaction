@@ -117,9 +117,16 @@ class TestServiceInterfaceConfig:
         return load_config('service_interface.yaml')
 
     def test_rate_limit_matches_the_guard_constructor(self, config):
-        # 'name' is supplied by the caller, one guard per service, so it is not in the config.
-        expected = accepted_parameters(RateLimitGuard.__init__) - {'name'}
+        # The name and the models are supplied by the caller, one guard per service, so they are not in the block.
+        expected = accepted_parameters(RateLimitGuard.__init__) - {'name', 'model_names'}
         assert set(config['rate_limit']) == expected
+
+    @pytest.mark.parametrize('key, is_speech', [('reasoning_models', False), ('tts_models', True)])
+    def test_every_service_has_models_of_its_own_kind(self, config, key, is_speech):
+        # One listed twice would be asked twice: a repeated 429 at best.
+        models = config[key]
+        assert models and len(set(models)) == len(models)
+        assert all(('tts' in model) is is_speech for model in models)
 
     def test_tts_parameters_are_accepted_by_the_tts_call(self, config):
         assert set(config['tts_parameters']) <= accepted_parameters(tts_service.text_to_speech)

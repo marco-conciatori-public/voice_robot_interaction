@@ -29,10 +29,10 @@ threads:
   usb_camera:  # 0.1 s poll while closed, one frame per loop while open; opening takes ~2 s
     warn_after: 10
     error_after: 30
-  reasoning_service:  # beats between requests and at each step; one step waits up to request_timeout (120 s)
-    warn_after: 150   # for Gemini (service_interface.yaml), then acts and waits for the camera
+  reasoning_service:  # beats between requests and at each call of a model, which waits up to request_timeout
+    warn_after: 150   # (45 s, service_interface.yaml), then acts and waits for the camera
     error_after: 300
-  tts_service:  # one TTS call waits up to request_timeout (120 s)
+  tts_service:  # beats at each call of a model, which waits up to request_timeout (45 s)
     warn_after: 150
     error_after: 300
   ethernet_client_sender:  # 0.3 s poll of the function calls to send

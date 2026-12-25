@@ -16,7 +16,6 @@ class ReasoningService:
     """
     def __init__(self,
                  client: genai.Client,
-                 model_name: str,
                  tools: types.Tool = None,
                  prompt_template: str = None,
                  remember_history: bool = False,
@@ -24,9 +23,8 @@ class ReasoningService:
                  image_mime_type: str = 'image/jpeg',
                  ):
         """
-        Initializes the ReasoningService with the Google AI Studio client, model name, and optional configuration.
+        Initializes the ReasoningService with the Google AI Studio client and optional configuration.
         :param client: genai.Client: The Google AI Studio client to use for generating responses.
-        :param model_name: str: The model to use for generating the response.
         :param tools: types.Tool: Optional tools to use for the reasoning process, default is None.
         :param prompt_template: str: System instruction sent once to the model (not repeated each turn).
         :param remember_history: bool: Whether to keep the transcript across separate user requests, default is False.
@@ -35,7 +33,6 @@ class ReasoningService:
         """
 
         self.client = client
-        self.model_name = model_name
         self.tools = tools if tools is not None else types.Tool(function_declarations=[])
         self.prompt_template = prompt_template
         self.remember_history = remember_history
@@ -78,13 +75,15 @@ class ReasoningService:
             part = types.Part.from_bytes(data=image_bytes, mime_type=self.image_mime_type)
         return types.Content(role='user', parts=[part])
 
-    def send(self, new_contents: list) -> tuple:
+    def send(self, new_contents: list, model_name: str) -> tuple:
         """
         Append new_contents to the transcript, query the model once, and return its reply.
 
         Args:
             new_contents: a list of types.Content to add before querying (the user input on the first
                 step, or the tool responses to the model's previous function call on later steps).
+            model_name: the model to query. It may change within a conversation, even between a function
+                call and its result: the Gemini 3 models accept each other's turns (tried 2026-12-25).
 
         Returns:
             tuple (text, function_calls):
@@ -104,7 +103,7 @@ class ReasoningService:
         try:
             self.contents.extend(new_contents)
             response = self.client.models.generate_content(
-                model=self.model_name,
+                model=model_name,
                 contents=self.contents,
                 config=self.config,
             )

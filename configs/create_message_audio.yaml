@@ -37,8 +37,8 @@ output_file_name: task_incomplete.wav
 # types CLI values with type(default), and bool('False') is True, so '--overwrite False' would enable it.
 overwrite: False
 
-# Where the voice comes from, relative to the project root. Only the 'tts_parameters' block is read
-# (model_name / voice_name), so a recording made here always matches what the robot itself would say.
+# Where the voice comes from, relative to the project root. Only the first of 'tts_models'
+# and the voice_name of 'tts_parameters' are read, so a recording made here always matches what the robot itself would say.
 # Point this elsewhere only to record in a voice the robot does not use.
 tts_config_file: configs/service_interface.yaml
 

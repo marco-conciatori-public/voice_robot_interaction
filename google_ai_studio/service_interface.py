@@ -56,14 +56,15 @@ class GoogleAIStudioService:
         self.action_settle_time = parameters['action_settle_time']
         self.verbose = parameters['verbose']
 
-        # One cooldown per service: they call different models, so exhausting one quota says nothing
-        # about the other, and the robot can perfectly well keep thinking while it cannot speak.
+        # One guard per service, each with its own models: exhausting one quota says nothing about the
+        # other, and the robot can perfectly well keep thinking while it cannot speak.
         # 'use_tts_service' stays the configured intent and is deliberately left out of this, so "TTS is
         # off because it was switched off" stays distinguishable from "TTS is quiet because the quota
         # ran out".
         rate_limit_parameters = parameters['rate_limit']
-        self.reasoning_guard = RateLimitGuard(name='reasoning', **rate_limit_parameters)
-        self.tts_guard = RateLimitGuard(name='tts', **rate_limit_parameters)
+        self.reasoning_guard = RateLimitGuard(name='reasoning', model_names=parameters['reasoning_models'],
+                                              **rate_limit_parameters)
+        self.tts_guard = RateLimitGuard(name='tts', model_names=parameters['tts_models'], **rate_limit_parameters)
         self.notice_audio = self._load_notice_audio(file_names=parameters['audio_notices'])
 
         self.reasoning_service = ReasoningService(client=self.client, tools=self.tools, **self.reasoning_parameters)
@@ -134,6 +135,50 @@ class GoogleAIStudioService:
         """Show the expression on the panel's eyes now, without speech; None (no tag in the reply) shows nothing."""
         if expression is not None and self.activity is not None:
             self.activity.express(expression)
+
+    def _call_model(self, guard: RateLimitGuard, call_name: str, call):
+        """
+        The answer of the first of the service's models that gives one: call(model_name) on the guard's choice,
+        and again on the next when a model's quota is used up or it is overloaded, too slow or retired.
+
+        Raises the last error when no model is left, or at once for any other error, which the next model would
+        only repeat. The guard's notices are played here: they come only when the whole service goes quiet or
+        comes back.
+        """
+        tried = []
+        while True:
+            thread_health.beat()
+            model_name = guard.next_model(tried)
+            start = time.monotonic()
+            try:
+                answer = call(model_name)
+            except Exception as e:
+                self._log_call_duration(call_name=call_name, model_name=model_name, start=start, failed=True)
+                tried.append(model_name)
+                if rate_limit_guard.is_rate_limit(e):
+                    self._play_notice(guard.register_failure(exception=e, model_name=model_name))
+                    reason = 'its quota is used up'
+                elif rate_limit_guard.is_model_unavailable(e):
+                    guard.register_unavailable(model_name=model_name)
+                    reason = f'{type(e).__name__} {getattr(e, "code", "")}'.strip()
+                    if getattr(e, 'code', None) == 404:
+                        # retired: it will not come back, so say it where it is seen (the panel's Threads page)
+                        thread_health.report_exception(exception=e, message=f'{model_name} does not exist any more: '
+                                                                            f'replace it in service_interface.yaml')
+                else:
+                    raise
+                next_model = guard.next_model(tried)
+                if next_model is None:
+                    if not guard.available():
+                        print(f'{call_name}: every model is over its rate limit (429). Requests will be refused for '
+                              f'the next {guard.remaining_cooldown():.0f} s.')
+                    raise
+                print(f'{call_name}: {model_name} did not answer ({reason}), asking {next_model}.')
+                continue
+            self._log_call_duration(call_name=call_name, model_name=model_name, start=start)
+            # The call went through, so a cooldown this service had been waiting out is over for good.
+            self._play_notice(guard.register_success(model_name=model_name))
+            return answer
 
     def run_reasoning_service(self) -> None:
         """
@@ -222,17 +267,13 @@ class GoogleAIStudioService:
         reached_final_answer = False
         try:
             for step in range(self.max_reasoning_steps):
-                thread_health.beat()
-                call_start = time.monotonic()
                 try:
-                    text, function_calls = self.reasoning_service.send(next_contents)
+                    text, function_calls = self._call_model(
+                        guard=self.reasoning_guard, call_name=f'Reasoning step {step}',
+                        call=lambda model_name: self.reasoning_service.send(next_contents, model_name))
                 except Exception as e:
-                    self._log_call_duration(call_name=f'Reasoning step {step}', start=call_start, failed=True)
                     self._handle_reasoning_failure(exception=e)
                     return
-                self._log_call_duration(call_name=f'Reasoning step {step}', start=call_start)
-                # The call went through, so a cooldown this request had been waiting out is over for good.
-                self._play_notice(self.reasoning_guard.register_success())
                 if not function_calls:
                     # No further action requested: this is the model's final answer.
                     final_text = text
@@ -274,7 +315,7 @@ class GoogleAIStudioService:
                     # every question from here on is met with silence.
                     self._play_notice(self.tts_guard.notice_while_blocked())
 
-    def _log_call_duration(self, call_name: str, start: float, failed: bool = False) -> None:
+    def _log_call_duration(self, call_name: str, model_name: str, start: float, failed: bool = False) -> None:
         """
         Print how long one Gemini call took, with the wall-clock time so it lines up with the RDK X3's journal.
         The free tier's answer time varies from seconds to minutes, and without this line a slow answer
@@ -282,27 +323,23 @@ class GoogleAIStudioService:
         """
         if self.verbose >= 1:
             outcome = 'failed after' if failed else 'answered in'
-            print(f'[{time.strftime("%H:%M:%S")}] {call_name}: Gemini {outcome} {time.monotonic() - start:.1f} s')
+            print(f'[{time.strftime("%H:%M:%S")}] {call_name}: {model_name} {outcome} '
+                  f'{time.monotonic() - start:.1f} s')
 
     def _handle_reasoning_failure(self, exception) -> None:
         """
-        Report a failed reasoning call, and put the service to sleep when the API refused it on quota.
+        Report a reasoning call that no model answered.
 
         A 429 is not a broken robot, it is a robot that has been asked too many questions too quickly,
-        so the request is the only casualty: the service pauses for a cooldown and comes back by itself
-        (see RateLimitGuard). Any other error is a one-off, and pausing over it would take the robot out
-        of service for a problem that may not happen again.
+        so the request is the only casualty: with every model over its limit the service pauses for a
+        cooldown and comes back by itself (see RateLimitGuard), which _call_model has already announced.
+        Any other error is a one-off, and pausing over it would take the robot out of service for a
+        problem that may not happen again.
         """
         thread_health.report_exception(exception=exception,
                                        message='Error during reasoning. The request was dropped')
-        if not rate_limit_guard.is_rate_limit(exception):
+        if self.reasoning_guard.available():
             self._play_notice('reasoning_error')
-            return
-
-        notice_key = self.reasoning_guard.register_failure(exception=exception)
-        print(f'Reasoning rate limit reached (429). Requests will be refused for the next '
-              f'{self.reasoning_guard.remaining_cooldown():.0f} s.')
-        self._play_notice(notice_key)
 
     def _execute_function_calls(self, function_calls: list) -> list:
         """
@@ -372,11 +409,10 @@ class GoogleAIStudioService:
         Continuously processes TTS requests from the shared variable manager.
         It converts text prompts to audio using the Google AI Studio TTS service and handles the responses.
 
-        A 429 does not disable TTS for the rest of the run: on the free tier it is usually the per-minute
-        rate limit, which clears by itself, so the service only goes quiet for a cooldown (see
-        RateLimitGuard) and resumes afterwards. Requests popped while a cooldown is running are dropped
-        rather than held: the reasoning loop has long moved on, and speaking an answer minutes after the
-        question is worse than staying silent. Their text is still printed.
+        A 429 does not disable TTS for the rest of the run: another speech model takes over, and with none left
+        the service only goes quiet for a cooldown (see RateLimitGuard) and resumes afterwards. Requests popped
+        while a cooldown is running are dropped rather than held: the reasoning loop has long moved on, and
+        speaking an answer minutes after the question is worse than staying silent. Their text is still printed.
         """
         thread_health.register()
         while True:
@@ -408,33 +444,24 @@ class GoogleAIStudioService:
     def _synthesize(self, text: str, expression: str = None) -> None:
         """One speech synthesis request: the audio goes to audio_to_play with the expression the eyes show while
         it plays. A failure is reported, and the eyes show the expression all the same."""
-        call_start = time.monotonic()
         try:
-            audio_response = tts_service.text_to_speech(
-                text_input=text,
-                client=self.client,
-                **self.tts_parameters,
-                verbose=self.verbose,
-            )
-            self._log_call_duration(call_name='TTS', start=call_start)
+            # Its "available again", if one is owed, is queued before the answer itself, so it is not heard
+            # after the proof of it.
+            audio_response = self._call_model(
+                guard=self.tts_guard, call_name='TTS',
+                call=lambda model_name: tts_service.text_to_speech(
+                    text_input=text,
+                    client=self.client,
+                    model_name=model_name,
+                    **self.tts_parameters,
+                    verbose=self.verbose,
+                ))
         except Exception as e:
-            self._log_call_duration(call_name='TTS', start=call_start, failed=True)
             thread_health.report_exception(exception=e, message='Error in TTS service')
             audio_response = None
-            # A rate limit or an exhausted quota is temporary, so pause TTS for a while instead
-            # of calling the API again for every following request only to fail the same way.
-            if rate_limit_guard.is_rate_limit(e):
-                notice_key = self.tts_guard.register_failure(exception=e)
-                print(f'TTS rate limit reached (429). Responses will be printed in the console '
-                      f'for the next {self.tts_guard.remaining_cooldown():.0f} s.')
-                self._play_notice(notice_key)
             self._express(expression)
             if self.verbose >= 1:
                 print(text)
-        else:
-            # The quota is flowing again, so forget how bad it was before. Queued before the
-            # answer itself, so "available again" is not heard after the proof of it.
-            self._play_notice(self.tts_guard.register_success())
         if audio_response is not None:
             self.shared_variable_manager.add_to(queue_name='audio_to_play',
                                                 value={'audio': audio_response, 'expression': expression})
