@@ -23,8 +23,7 @@ The two kinds of 429 are treated differently on the way out:
 import re
 import time
 import threading
-
-import httpx
+import importlib
 
 # Matches the wait the API asks for in the string form of a 429, e.g. "'retryDelay': '27s'".
 _RETRY_DELAY_PATTERN = re.compile(r'retry[_-]?delay["\']?\s*[:=]\s*["\']?(\d+(?:\.\d+)?)s', re.IGNORECASE)
@@ -42,6 +41,21 @@ def is_rate_limit(exception) -> bool:
     return getattr(exception, 'code', None) == 429
 
 
+def no_answer_errors() -> tuple:
+    """
+    What the HTTP library under google-genai raises when the server took the request and gave no answer. The library
+    is httpx up to google-genai 2.x (the PC's .venv) and httpx2 from 3.x (the Jetson), and only one may be installed.
+    """
+    errors = []
+    for name in ('httpx', 'httpx2'):
+        try:
+            library = importlib.import_module(name)
+        except ImportError:
+            continue
+        errors += [library.ReadTimeout, library.ReadError, library.RemoteProtocolError]
+    return tuple(errors)
+
+
 def is_model_unavailable(exception) -> bool:
     """
     Whether an exception is about this one model, so that another one may well answer: overloaded (503, or
@@ -49,7 +63,7 @@ def is_model_unavailable(exception) -> bool:
     every model would fail alike, so a connection that cannot be made is not one of these.
     """
     return (getattr(exception, 'code', None) in (404, 503, 504)
-            or isinstance(exception, (httpx.ReadTimeout, httpx.RemoteProtocolError)))
+            or isinstance(exception, no_answer_errors()))
 
 
 def find_error_values(payload, wanted_key: str) -> list:

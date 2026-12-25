@@ -7,6 +7,8 @@ the next time a quota actually runs out, which may be weeks later and is hard to
 The behaviour is also pure: no hardware, no network, and (via the `clock` fixture) no real waiting.
 """
 
+import sys
+
 import httpx
 import pytest
 
@@ -338,8 +340,17 @@ class TestSeveralModels:
         (FakeApiError('overloaded', code=503), True), (FakeApiError('too slow', code=504), True),
         (FakeApiError('retired', code=404), True), (httpx.ReadTimeout('request_timeout'), True),
         (httpx.RemoteProtocolError('Server disconnected without sending a response.'), True),
+        (httpx.ReadError('connection reset'), True),
         (FakeApiError('bad request', code=400), False), (FakeApiError('quota', code=429), False),
         (httpx.ConnectError('no network'), False), (httpx.ConnectTimeout('no network'), False),
     ])
     def test_which_errors_another_model_may_not_have(self, exception, expected):
         assert is_model_unavailable(exception) is expected
+
+    @pytest.mark.parametrize('installed, missing', [('httpx', 'httpx2'), ('httpx2', 'httpx')])
+    def test_either_http_library_will_do(self, monkeypatch, installed, missing):
+        # The Jetson has only httpx2, this PC only httpx: importing the wrong one kept the robot from starting.
+        monkeypatch.setitem(sys.modules, installed, httpx)
+        monkeypatch.setitem(sys.modules, missing, None)
+        assert is_model_unavailable(httpx.ReadTimeout('request_timeout'))
+        assert not is_model_unavailable(httpx.ConnectError('no network'))
