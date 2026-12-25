@@ -394,6 +394,7 @@ def eyes_dirty(previous: dict, current: dict, rect) -> list:
     dirty = []
     for before, after in pairs:
         parts = [part for part in (before, after) if part is not None]
-        if parts and before != after:
+        # also when the rectangle is the same: the lids move inside an eye that stays where it is
+        if parts:
             dirty.append(parts[0].unionall(parts[1:]).clip(rect))
     return [part for part in dirty if part.width > 0 and part.height > 0]

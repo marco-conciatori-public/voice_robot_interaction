@@ -138,6 +138,22 @@ def test_a_blink_presents_the_eyes_and_a_new_size_everything():
     assert eyes_dirty(None, second, rect) == [rect]
 
 
+@pytest.mark.parametrize('mood', ['happy', 'pensive', 'angry', 'sleepy'])
+def test_what_is_presented_piece_by_piece_is_the_whole_picture(mood):
+    # from speaking, with the voice moving the pupils: the lids change while the eyes stay the same size
+    surface, screen = pygame.Surface((500, 220)), pygame.Surface((500, 220))
+    rect, sprites, animator = surface.get_rect(), EyeSprites(), EyesAnimator(seed=1)
+    animator.next_blink = 1000  # a blink presents the whole eyes and would hide what was left out
+    previous = None
+    for frame in range(40):
+        animator.update(frame * 0.05, 'speaking' if frame < 15 else mood, level=frame % 5 / 5)
+        drawn = draw_eyes(surface, rect, animator.drawn_look(), 1.0, ui.ACCENT, ui.FACE_BACKGROUND, sprites)
+        for part in eyes_dirty(previous, drawn, rect):
+            screen.blit(surface, part, part)
+        previous = drawn
+        assert pygame.image.tobytes(screen, 'RGB') == pygame.image.tobytes(surface, 'RGB'), f'frame {frame}'
+
+
 def test_closed_eyes_are_almost_dark():
     surface = pygame.Surface((600, 300))
     animator = EyesAnimator(seed=1)
