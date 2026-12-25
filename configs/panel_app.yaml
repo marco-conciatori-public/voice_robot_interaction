@@ -17,7 +17,7 @@ connect_timeout: 2.0   # seconds
 screen_size: [720, 1280]
 # how the screen is mounted, clockwise degrees: 0 = native portrait, 90 / 270 = landscape, 180 = upside down.
 # Landscape: if the picture is upside down on the real screen, switch 90 <-> 270 (touch follows automatically).
-rotation: 90
+rotation: 270
 fullscreen: true
 hide_cursor: true
 # the window is this much smaller than the screen (PC development); 1.0 on the robot
