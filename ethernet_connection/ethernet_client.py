@@ -52,9 +52,8 @@ class EthernetClient:
                 utils.print_exception(exception=e, message='Error connecting to server')
                 if self.verbose >= 1:
                     print(f'\tConnection failed. Retrying in {self.retry_interval} seconds...')
-                connection_established = False
-            time.sleep(self.retry_interval)
-            # TODO: this could be blocking the main thread?
+                # only after a failure: once connected, commands wait for the threads that start() starts next
+                time.sleep(self.retry_interval)
 
     def send_function_call(self, function_call) -> None:
         """
