@@ -20,6 +20,8 @@ longer than the page scrolls with a finger), System (log, restart, reboots, shut
 network: chosen from the list, typed on the on-screen keyboard, or read from a phone's Wi-Fi QR code by the arm
 camera; panel/wifi_page.py, panel/keyboard.py, panel/qr_scanner.py). The keyboard and the QR code screen take the
 whole screen but STOP, and keep the app for wifi_app_timeout seconds without a touch, not app_timeout.
+The Controls page's Rotate screen turns the picture upside down, for a screen mounted the other way up, and it
+stays so after a restart (rotation_memory).
 Dangerous actions need a second tap within confirm_timeout seconds. The System page's buttons also act on the
 Jetson itself (jetson_actions): Restart app restarts the main program on both boards, Reboot Jetson; with the
 RDK X3 unreachable, Restart app and Shut down act on the Jetson alone.
@@ -28,7 +30,9 @@ Settings: configs/panel_app.yaml (no command-line arguments). On Windows the val
 override the others, for development on the PC through an SSH tunnel to the robot (see the config).
 """
 
+import os
 import sys
+import json
 import time
 import subprocess
 from pathlib import Path
@@ -87,7 +91,6 @@ COMMAND_LABELS = {
     panel.CMD_SPEED_DOWN: 'Speed',
     panel.CMD_TOGGLE_HEADLIGHT: 'Headlight',
     panel.CMD_NEXT_LIGHT_EFFECT: 'Light effect',
-    panel.CMD_LIGHTS_OFF: 'Lights off',
     panel.CMD_TOGGLE_LIDAR: 'Lidar',
     panel.CMD_TOGGLE_HOTSPOT: 'Hotspot',
     panel.CMD_TOGGLE_ROS2: 'ROS2',
@@ -204,9 +207,9 @@ class PanelApp:
     def __init__(self, parameters: dict):
         self.p = parameters
         self.verbose = parameters['verbose']
-        self.rotation = parameters['rotation']
-        if self.rotation not in ui.ROTATIONS:
-            raise ValueError(f'rotation must be one of {ui.ROTATIONS}, got {self.rotation}')
+        if parameters['rotation'] not in ui.ROTATIONS:
+            raise ValueError(f'rotation must be one of {ui.ROTATIONS}, got {parameters["rotation"]}')
+        self.rotation = self.remembered_rotation()
         self.screen_size = tuple(parameters['screen_size'])
         self.logical = ui.logical_size(self.screen_size, self.rotation)
         self.window_scale = parameters['window_scale']
@@ -522,6 +525,48 @@ class PanelApp:
             return
         # the rows follow the finger: up shows the ones below
         self.thread_scroll[title] = max(0, min(self.thread_lists[title][1], start + start_y - point[1]))
+
+    # ------------------------------------------------------------------ rotation
+
+    def rotation_memory(self):
+        """The file Rotate screen is remembered in, None when it is not (rotation_memory empty in the config)."""
+        path = self.p['rotation_memory']
+        return PROJECT_FOLDER / path if path else None
+
+    def remembered_rotation(self) -> int:
+        """The rotation Rotate screen left, the config's when it was never used. The file says which config value it
+        turned, so a rotation changed in the config since then wins over it."""
+        configured, path = self.p['rotation'], self.rotation_memory()
+        if path is None:
+            return configured
+        try:
+            record = json.loads(path.read_text(encoding='utf-8'))
+            turned = record['configured'] == configured and record['upside_down'] is True
+        except FileNotFoundError:
+            return configured
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print_exception(exception=e, message=f'The screen rotation could not be read from {path}')
+            return configured
+        return (configured + 180) % 360 if turned else configured
+
+    def rotate_screen(self) -> None:
+        """Turn the picture, and the touch with it, by 180 degrees. The logical surface keeps its size, so nothing
+        else changes; the app's pages are presented whole at every frame."""
+        self.rotation = (self.rotation + 180) % 360
+        if self.verbose >= 1:
+            print(f'Screen rotated to {self.rotation} degrees')
+        path = self.rotation_memory()
+        if path is None:
+            return
+        record = {'configured': self.p['rotation'], 'upside_down': self.rotation != self.p['rotation']}
+        temporary = path.with_name(path.name + '.tmp')
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(record), encoding='utf-8')
+            os.replace(temporary, path)  # whole or not at all
+        except OSError as e:
+            print_exception(exception=e, message=f'The screen rotation could not be kept in {path}')
+            self.show_popup('Rotated, but only until the panel restarts', ui.YELLOW)
 
     # ------------------------------------------------------------------ layout
 
@@ -1228,7 +1273,8 @@ class PanelApp:
 
     def draw_link_alert(self, area) -> None:
         """Landscape has no top bar: why the link pills are red goes in a strip over the bottom of the page. It
-        hides only values and buttons that are unknown or disabled anyway while a link is down."""
+        hides only values and buttons that are unknown or disabled anyway while a link is down; the pages with
+        something else there stay above it (above_link_alert)."""
         alert = self.link_alert()
         if alert is None:
             return
@@ -1236,6 +1282,12 @@ class PanelApp:
         strip = pygame.Rect(area.left, area.bottom - mm(6), area.width, mm(6))
         pygame.draw.rect(self.surface, ui.BACKGROUND, strip)
         ui.draw_text(self.surface, self.font, alert[0], alert[1], (strip.left, strip.centery), max_width=strip.width)
+
+    def above_link_alert(self, area, gap):
+        """The page's area without the link alert's strip (draw_link_alert), while there is one."""
+        if not self.landscape or self.link_alert() is None:
+            return area
+        return pygame.Rect(area.left, area.top, area.width, area.height - self.geometry.mm(6) - gap)
 
     def draw_popup(self, area, radius: int) -> None:
         """A failure or a notice, over the middle of the page (never over STOP), for popup_duration seconds.
@@ -1411,6 +1463,7 @@ class PanelApp:
         self.draw_row_columns(area, columns, self.geometry.mm(self.p['row_mm']), gap * 3)
 
     def draw_controls(self, area, gap) -> None:
+        area = self.above_link_alert(area, gap)  # Rotate screen works with the RDK X3 unreachable too
         robot = get(self.app_link.status(), 'robot')
         connected = self.app_link.state() != status_link.STATE_DOWN
 
@@ -1424,6 +1477,8 @@ class PanelApp:
             found = get(robot, *keys)
             return UNKNOWN if found is None else str(found)
 
+        # (key, label, value, command, colour): no command, a value between its two buttons; a function in its place,
+        # something the panel does by itself, robot connected or not
         rows = [
             [('mode', 'Mode >', text('mode'), panel.CMD_NEXT_MODE, ui.PANEL),
              ('sub_mode', 'Sub-mode >', text('sub_mode'), panel.CMD_NEXT_SUB_MODE, ui.PANEL),
@@ -1445,15 +1500,15 @@ class PanelApp:
              ('ros2', 'ROS2 / VR', on_off(get(robot, 'ros2_vr')), panel.CMD_TOGGLE_ROS2,
               toggle_colour(get(robot, 'ros2_vr')))],
             [('light_effect', 'Light effect', text('internal_light_effect'), panel.CMD_NEXT_LIGHT_EFFECT, ui.PANEL),
-             ('lights_off', 'Lights off', None, panel.CMD_LIGHTS_OFF, ui.PANEL)],
+             ('rotate_screen', 'Rotate screen', '180°', self.rotate_screen, ui.PANEL)],
         ]
         mm = self.geometry.mm
 
         def place(cell, rect):
             key, label, sublabel, name, colour = cell
             if name is not None:
-                self.buttons.append(ui.Button(key, rect, label, action=command(name), colour=colour,
-                                              sublabel=sublabel))
+                self.buttons.append(ui.Button(key, rect, label, action=name if callable(name) else command(name),
+                                              colour=colour, sublabel=sublabel))
                 return
             # a value cell between its two buttons; a long value goes small, then on two lines
             ui.draw_text(self.surface, self.small_font, label, ui.TEXT_DIM,
@@ -1518,9 +1573,7 @@ class PanelApp:
 
     def draw_threads(self, area, gap) -> None:
         mm = self.geometry.mm
-        if self.landscape and self.link_alert() is not None:
-            # the link alert strip covers the bottom of the page (draw_link_alert): the Jetson rows stay above it
-            area = pygame.Rect(area.left, area.top, area.width, area.height - mm(6) - gap)
+        area = self.above_link_alert(area, gap)  # the Jetson rows are known with the RDK X3 unreachable too
         sections = self.thread_sections()
         self.thread_lists = {}
         row_height = mm(self.p['row_mm'])

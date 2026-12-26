@@ -16,8 +16,12 @@ connect_timeout: 2.0   # seconds
 # Screen: 5" 720x1280 IPS (native portrait). screen_size is the native size, as the display reports it.
 screen_size: [720, 1280]
 # how the screen is mounted, clockwise degrees: 0 = native portrait, 90 / 270 = landscape, 180 = upside down.
-# Landscape: if the picture is upside down on the real screen, switch 90 <-> 270 (touch follows automatically).
+# Landscape: if the picture is upside down on the real screen, switch 90 <-> 270 (touch follows automatically), or
+# tap Rotate screen on the Controls page.
 rotation: 270
+# where Rotate screen is remembered, from the project folder ('' = not remembered: every start is on rotation). A
+# rotation changed above after it wins over it.
+rotation_memory: output/panel_rotation.json
 fullscreen: true
 hide_cursor: true
 # the window is this much smaller than the screen (PC development); 1.0 on the robot

@@ -47,6 +47,56 @@ def test_logical_size_swaps_for_landscape():
     assert ui.logical_size((720, 1280), 90) == (1280, 720)
 
 
+def tap_rotate_screen(app):
+    """Tap Rotate screen where the picture shows it, as a finger does."""
+    app.tab = panel_app.TAB_CONTROLS
+    app.draw()
+    centre = {button.key: button for button in app.buttons}['rotate_screen'].rect.center
+    pygame.event.clear()
+    touch(app, pygame.MOUSEBUTTONDOWN, centre, button=1)
+    touch(app, pygame.MOUSEBUTTONUP, centre, button=1)
+    app.handle_events()
+
+
+@pytest.mark.parametrize('rotation', ui.ROTATIONS)
+@pytest.mark.parametrize('connected', [True, False])
+def test_rotate_screen_turns_the_picture_and_the_touch(rotation, connected):
+    # the robot's links have no part in it: it works with the RDK X3 off too
+    app = make_app(rotation, connected)
+    tap_rotate_screen(app)
+    assert app.rotation == (rotation + 180) % 360
+    tap_rotate_screen(app)  # found under the finger again, on the turned screen
+    assert app.rotation == rotation
+
+
+def test_the_link_alert_does_not_cover_rotate_screen():
+    app = make_app(270, connected=False)
+    app.tab = panel_app.TAB_CONTROLS
+    app.draw()
+    button = {button.key: button for button in app.buttons}['rotate_screen']
+    assert button.enabled
+    assert button.rect.bottom <= app.layout()['content'].bottom - app.geometry.mm(6)
+
+
+def test_rotate_screen_is_remembered(tmp_path):
+    memory = str(tmp_path / 'output' / 'panel_rotation.json')
+    assert make_app(270, rotation_memory=memory).rotation == 270  # never used: the config's
+    tap_rotate_screen(make_app(270, rotation_memory=memory))
+    assert make_app(270, rotation_memory=memory).rotation == 90
+    # the screen mounted another way and the config changed for it: the config wins
+    assert make_app(90, rotation_memory=memory).rotation == 90
+    assert make_app(0, rotation_memory=memory).rotation == 0
+    tap_rotate_screen(make_app(270, rotation_memory=memory))
+    assert make_app(270, rotation_memory=memory).rotation == 270
+
+
+@pytest.mark.parametrize('content', ['', '[]', '{"configured": 270}', 'half a fi'])
+def test_an_unreadable_rotation_file_leaves_the_configs(tmp_path, content):
+    memory = tmp_path / 'panel_rotation.json'
+    memory.write_text(content, encoding='utf-8')
+    assert make_app(270, rotation_memory=str(memory)).rotation == 270
+
+
 # ---------------------------------------------------------------------- links
 
 class FakeServer:
@@ -223,9 +273,10 @@ def fake_subprocess(monkeypatch):
     return fake
 
 
-def make_app(rotation, connected=True, jetson_app=True, mode=APP):
+def make_app(rotation, connected=True, jetson_app=True, mode=APP, rotation_memory=''):
     """The panel with fake links, showing mode: the app's pages unless told otherwise (it starts on the eyes)."""
-    parameters = panel_app.load_config(rotation=rotation, fullscreen=False, window_scale=1.0)
+    parameters = panel_app.load_config(rotation=rotation, rotation_memory=rotation_memory, fullscreen=False,
+                                       window_scale=1.0)
     app = panel_app.PanelApp.__new__(panel_app.PanelApp)
     # build it without starting the real network links, nor the threads that run nmcli or OpenCV
     starts = [(cls, cls.start) for cls in (status_link.Link, FrameClient, JetsonWifi, QrScanner)]

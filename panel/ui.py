@@ -3,8 +3,8 @@ Drawing helpers of the touch panel: sizes in millimetres, screen rotation, colou
 
 Rotation is done here, not by X/xrandr: everything is drawn on a "logical" surface the way the screen is mounted,
 then rotated onto the real display, and touch positions are mapped back the same way. So the screen can be
-mounted in any orientation by changing one config value, with or without an X server, and touch needs no
-calibration matrix.
+mounted in any orientation by changing one config value (or turned by 180 degrees with the Controls page's Rotate
+screen), with or without an X server, and touch needs no calibration matrix.
 """
 
 import pygame
