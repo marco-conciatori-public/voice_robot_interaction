@@ -230,9 +230,10 @@ def focus_memory(tmp_path):
 
 
 def make_service(camera=None, recogniser=None, usb=None, load_error=None, parking=None, hold=0.0, steady=0.0,
-                 pick_engine=None, clips=None, speaker=True, pack_size=None, **settings):
+                 pick_engine=None, clips=None, speaker=True, pack_size=None, high_value=(), **settings):
     """speaker: whether the service has one to say its picks with; what it said is in service.fakes.said.
     settings: of configs/drafting.yaml, in place of the file's.
+    high_value: the oracle ids of the cards whose pick comes with a sound.
     pack_size: of the draft state; by default the recogniser's first pack is a full one, so that it is no doubt."""
     camera = camera if camera is not None else FakeCamera()
     pick_engine = pick_engine if pick_engine is not None else FakePickEngine()
@@ -250,7 +251,7 @@ def make_service(camera=None, recogniser=None, usb=None, load_error=None, parkin
         return {'recogniser': recogniser, 'geometry': SHEET, 'focus_sweep': sweep,
                 'mat_region': lambda location, geometry, image_shape: (100, 100, 800, 600) if location.found else None,
                 'centre_region': lambda shape: ('centre', shape[:2]), 'parking': parking, 'pick_engine': pick_engine,
-                'card_clips': clips,
+                'card_clips': clips, 'high_value': frozenset(high_value),
                 'new_draft': lambda players=None: new_draft(drafts, pack_size=pack_size, players=players),
                 'draft_archive': library().DraftArchive(folder=MEMORY['drafts']),
                 'card_entry': library().card_entry}
@@ -523,6 +524,7 @@ def test_the_library_loads_from_the_submodule_and_a_missing_database_says_where(
     # on for a card it does not know is committed in the submodule
     assert callable(pick_engine.from_config)
     assert PickOrder.from_config().cards
+    assert pick_engine.high_value_cards()
     # the clips are gitignored too, but a missing folder is only no clips yet: every pick shown and not said
     assert CardClips.from_config(sample_rate=24000).pcm('no such card') is None
     assert draft_screen.MAX_PLAYERS == MAX_PLAYERS  # where the panel greys its '+'
@@ -916,6 +918,55 @@ def test_with_no_sound_or_no_speaker_the_draft_ends_all_the_same(settings, speak
     last_cards(service, ['Opt', 'Ponder', 'Shock'])
     assert service.fakes.said == ([b'Opt', b'Ponder', b'Shock'] if speaker else [])
     assert service.snapshot()['state'] == panel.DRAFT_READY and quiet_health == []
+
+
+@pytest.fixture
+def high_value_sound(tmp_path):
+    """(the settings for a sound before a pick of high value, the PCM it is at their volume)"""
+    path = tmp_path / 'high_value.wav'
+    utils.save_wave_file(str(path), numpy.array([400, -800], dtype=numpy.int16).tobytes(), rate=24000)
+    return ({'high_value_sound': str(path), 'high_value_sound_volume': 0.25},
+            numpy.array([100, -200], dtype=numpy.int16).tobytes())
+
+
+def test_a_pick_of_high_value_sounds_right_before_it_is_said_every_time(high_value_sound, capsys):
+    settings, pcm = high_value_sound
+    service = make_service(recogniser=FakeRecogniser(unread=0), clips=FakeClips({'oracle Black Lotus': b'lotus'}),
+                           high_value=['oracle Black Lotus'], **settings)
+    service.verbose = 1
+    assert look_once(service)['pick'] == 'Black Lotus'
+    assert service.fakes.said == [pcm, b'lotus']
+    assert 'pick: Black Lotus (said), high-value' in capsys.readouterr().out
+    service.draft_look()  # the same pack looked at again: the pick is said again, and so is its sound
+    run_queued(service)
+    assert service.fakes.said == [pcm, b'lotus'] * 2
+
+
+def test_a_card_of_high_value_left_in_the_pack_makes_no_sound(high_value_sound, capsys):
+    """Only the pick's own (Marco, 2026-12-26): the sound would tell the table what is being passed on."""
+    settings, _ = high_value_sound
+    service = make_service(recogniser=FakeRecogniser(unread=0), clips=FakeClips({'oracle Black Lotus': b'lotus'}),
+                           high_value=['oracle Sol Ring'], **settings)
+    service.verbose = 1
+    look = look_once(service)
+    assert look['pick'] == 'Black Lotus' and 'Sol Ring' in look['cards']
+    assert service.fakes.said == [b'lotus'] and 'high-value' not in capsys.readouterr().out
+
+
+def test_a_pack_with_no_pick_makes_no_high_value_sound(high_value_sound):
+    settings, _ = high_value_sound
+    service = make_service(clips=FakeClips(notices={'cannot_read': b'cannot'}),  # one card it could not read
+                           high_value=['oracle Black Lotus', 'oracle Sol Ring'], **settings)
+    look_once(service)
+    assert service.fakes.said == [b'cannot']
+
+
+@pytest.mark.parametrize('file_name', [None, 'not_there.wav'])
+def test_with_no_high_value_sound_the_pick_is_said_all_the_same(file_name, quiet_health):
+    service = make_service(recogniser=FakeRecogniser(unread=0), clips=FakeClips({'oracle Black Lotus': b'lotus'}),
+                           high_value=['oracle Black Lotus'], high_value_sound=file_name)
+    look_once(service)
+    assert service.fakes.said == [b'lotus'] and quiet_health == []
 
 
 def test_nothing_is_said_from_an_empty_mat():

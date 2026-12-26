@@ -60,7 +60,8 @@ PC and copied to the submodule's data/voice/cards (docs/jetson_setup.md): queued
 every other thing the robot says, after the picture is out. A pick with no clip yet is shown and not said, so the
 voice comes in as the clips are recorded, a few dozen a day. A look that cannot pick because a card could not be
 read says so too (PLAN 2.6), with the library's fixed notice CANNOT_READ, recorded the same way. After the last pick
-of the draft comes a sound, the vision mode's "target reached" (Marco, 2026-12-21).
+of the draft comes a sound, the vision mode's "target reached" (Marco, 2026-12-21). Before a pick of high value (the
+library's pick_engine.high_value_cards) comes a cash register's ka-chink (Marco, 2026-12-26).
 """
 
 import os
@@ -178,6 +179,8 @@ class DraftService:
         self.focus_memory = os.path.join(gc.PROJECT_FOLDER_PATH, parameters['focus_memory'])
         self.end_sound = parameters['end_sound']
         self.end_sound_volume = parameters['end_sound_volume']
+        self.high_value_sound = parameters['high_value_sound']
+        self.high_value_sound_volume = parameters['high_value_sound_volume']
         self.usb_camera = usb_camera
         self.camera_factory = camera_factory or (lambda camera: DraftCamera(verbose=self.verbose, **camera))
         self.library_loader = library_loader or self._load_library
@@ -543,6 +546,10 @@ class DraftService:
                             pick=pick, doubted=doubted)
         self._show_draft()
         refused = pick is None and whole and bool(recognition.unread)
+        high_value = pick is not None and pick.oracle_id in self.library['high_value']
+        if high_value:
+            # with every saying of the pick, the same pack looked at again included: the two are one line
+            self._play_sound(self.high_value_sound, volume=self.high_value_sound_volume, what='for a high-value pick')
         if pick is not None:
             said = self._say(pick.name, clip=lambda clips: clips.pcm(pick.oracle_id))
         elif doubt is not None:
@@ -556,7 +563,7 @@ class DraftService:
             said = False
         ended = self._draft_over() and not was_over  # not at the last card looked at again
         if ended:
-            self._play_end_sound()
+            self._play_sound(self.end_sound, volume=self.end_sound_volume, what='at the end of the draft')
         self._refused = refused and doubt is None and taken is None
         with self._lock:
             self._last_look = look
@@ -570,6 +577,7 @@ class DraftService:
             spoken = 'said' if said else 'not said'
             chosen = f', pick: {pick.name} ({spoken})' if pick is not None else ''
             chosen = f', pick without the unreadable: {pick.name} ({spoken})' if without_unread else chosen
+            chosen = f'{chosen}, high-value' if high_value else chosen
             chosen = f', no pick ({spoken})' if refused and doubt is None else chosen
             chosen = f', in doubt ({spoken}): {doubt.text}' if doubt is not None else chosen
             chosen = f', pick already taken out: {look["pick"]} ({spoken})' if taken is not None else chosen
@@ -663,22 +671,23 @@ class DraftService:
         """The robot has its last pick: the last round's pack is down to one card, and that card was read."""
         return self.draft is not None and self.draft.finished and self.draft.pick is not None
 
-    def _play_end_sound(self) -> None:
-        """The sound at the end of the draft, on the voice's queue, so it follows the last pick being said. Only an
-        ornament: whatever is wrong with its file is said in the log, and the look goes on."""
-        if not self.end_sound or self.play_audio is None:
+    def _play_sound(self, file_name, volume: float, what: str) -> None:
+        """A sound of assets/ at a volume, on the voice's queue, so it comes in turn with what is said before and after
+        it; None for no sound. Only an ornament: whatever is wrong with its file is said in the log, with what it was
+        for, and the look goes on."""
+        if not file_name or self.play_audio is None:
             return
         expected = (1, 2, endpoints.SPEAKER_SAMPLE_RATE)
         try:
-            pcm, *found = utils.read_wave_file(os.path.join(gc.ASSETS_FOLDER_PATH, self.end_sound))
+            pcm, *found = utils.read_wave_file(os.path.join(gc.ASSETS_FOLDER_PATH, file_name))
         except (OSError, EOFError, wave.Error) as error:
-            print(f'Drafting: no sound at the end of the draft ({type(error).__name__}: {error})')
+            print(f'Drafting: no sound {what} ({type(error).__name__}: {error})')
             return
         if tuple(found) != expected:
             # the RDK X3 plays the frames as they come: another format would be noise, or at the wrong pitch
-            print(f'Drafting: no sound at the end of the draft: {self.end_sound} is {tuple(found)}, not {expected}')
+            print(f'Drafting: no sound {what}: {file_name} is {tuple(found)}, not {expected}')
             return
-        samples = numpy.frombuffer(pcm, dtype=numpy.int16) * float(self.end_sound_volume)
+        samples = numpy.frombuffer(pcm, dtype=numpy.int16) * float(volume)
         self.play_audio(samples.clip(-32768, 32767).astype(numpy.int16).tobytes())
 
     def _new_draft(self) -> None:
@@ -901,6 +910,8 @@ class DraftService:
                 # the engine mtg_cube_draft's configs/pick_engine.toml names (its PLAN 4.3): CubeCobra's draftbot,
                 # whose gitignored file is copied from the PC like the database (docs/jetson_setup.md)
                 'parking': ParkingGuide.from_config(geometry), 'pick_engine': pick_engine.from_config(),
+                # the cards whose pick comes with a sound, by the rating in the same file
+                'high_value': pick_engine.high_value_cards(),
                 'card_clips': CardClips.from_config(sample_rate=endpoints.SPEAKER_SAMPLE_RATE),
                 # an empty draft when the last one is not resumed, and at every new draft asked for
                 'new_draft': DraftState.from_config,

@@ -265,12 +265,13 @@ class TestAudioNotices:
         assert duration <= 12
 
 
-def test_the_sound_at_the_end_of_a_draft_is_in_the_format_the_speakers_expect():
+@pytest.mark.parametrize('sound', ['end_sound', 'high_value_sound'])
+def test_the_sounds_of_a_draft_are_in_the_format_the_speakers_expect(sound):
     drafting = load_config('drafting.yaml')
-    with wave.open(str(ASSETS_FOLDER / drafting['end_sound'])) as clip:
+    with wave.open(str(ASSETS_FOLDER / drafting[sound])) as clip:
         assert (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) == (1, 2, endpoints.SPEAKER_SAMPLE_RATE)
         assert clip.getnframes() > 0
-    assert 0 < drafting['end_sound_volume'] <= 1
+    assert 0 < drafting[f'{sound}_volume'] <= 1
 
 
 class TestCaptureShotPlan:

@@ -50,3 +50,8 @@ focus_memory: output/drafting_focus.json
 # vision mode, copied from its sounds/ (made in code, no licence), at the volume it has there (its sound_effects.yaml).
 end_sound: target_reached.wav
 end_sound_volume: 0.8
+
+# The sound before a pick of high value is said (rated high_value_rating or more in mtg_cube_draft's
+# configs/pick_engine.toml): a cash register's ka-chink, made in code, no licence. The same format, null for none.
+high_value_sound: ka_chink.wav
+high_value_sound_volume: 0.8
